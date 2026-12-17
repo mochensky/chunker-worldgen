@@ -367,6 +367,40 @@ A decorated chunk needs its neighbours: it is decorated together with the 8 chun
 
 ## Performance
 
+### Pre-generation with 24 threads
+
+On a Ryzen 9 9900X, chunker generated **1,875 chunks/s** in terrain-only mode and **1,287 chunks/s** in the default mode. Skipping decoration increased median job throughput by **46%**.
+
+| Mode | Median chunks/s | Work left for the server |
+|---|---:|---|
+| `--terrain-only` | **1,875** | Place structure pieces, ores, trees and other features, then handle lighting and initial mob spawning |
+| Default | **1,287** | Handle lighting and initial mob spawning |
+
+These are the final rates reported by `chunker generate` across nine jobs per mode, including region writes. With process startup and shutdown included, the medians were 1,788 and 1,239 chunks/s, respectively.
+
+**Overworld results by area**
+
+| Center in blocks (X, Z) | Terrain only, chunks/s | Default, chunks/s |
+|---|---:|---:|
+| `0,0` | 1,875 | 1,218 |
+| `5120,-3072` | 2,083 | 1,539 |
+| `-8192,6144` | 1,737 | 1,287 |
+
+Each row shows the median of three runs per mode. The headline uses all nine runs per mode. Each run started with an empty region directory and minimal world metadata for Minecraft 26.3, the vanilla normal preset, seed `12345` and structures enabled. Tests used the Windows x86-64 [chunker release build](https://github.com/mochensky/chunker/tree/d168441164215817663e0f1afc1e613af9935744) built with `cargo build --locked --release` and a local server JAR.
+
+A 512-block radius here covers a 64×64 square of chunks. All 4,096 target chunks were saved and none were skipped. The default mode also saved a one-chunk border of 260 terrain chunks for features crossing the boundary. The rates count only target chunks. Terrain-only mode still computes structure starts and references so the server can place the pieces later.
+
+To repeat the jobs, use a fresh copy of the same empty test world for each command and change `--center` for each row.
+
+`--threads 0` uses all available logical CPUs, which was 24 in this test.
+
+```bash
+chunker --path /path/to/world-a generate --center=0,0 --radius 512 --threads 0 --terrain-only
+chunker --path /path/to/world-b generate --center=0,0 --radius 512 --threads 0
+```
+
+### Single-thread comparison with Java
+
 On a Ryzen 9 9900X, the Rust terrain benchmark generated **1.52 times as many chunks per second** as the Java oracle. Both ran one generation thread over the same 400 Overworld chunks. The table shows medians across five runs.
 
 | Implementation | Median time per chunk | Chunks/s |

@@ -22,6 +22,19 @@ Only **Minecraft Java Edition 26.3** is currently supported. Support for other v
 
 ## Performance
 
+### Pre-generation with 24 threads
+
+On a Ryzen 9 9900X, chunker generated **1,875 chunks/s** in terrain-only mode and **1,287 chunks/s** in the default mode. Skipping decoration increased median job throughput by **46%**.
+
+| Mode | Median chunks/s | Work left for the server |
+|---|---:|---|
+| `--terrain-only` | **1,875** | Place structure pieces, ores, trees and other features, then handle lighting and initial mob spawning |
+| Default | **1,287** | Handle lighting and initial mob spawning |
+
+These are the final rates reported by `chunker generate` across nine jobs per mode, including region writes. With process startup and shutdown included, the medians were 1,788 and 1,239 chunks/s, respectively.
+
+### Single-thread comparison with Java
+
 On a Ryzen 9 9900X, the Rust terrain benchmark generated **1.52 times as many chunks per second** as the Java oracle. Both ran one generation thread over the same 400 Overworld chunks. The table shows medians across five runs.
 
 | Implementation | Median time per chunk | Chunks/s |
@@ -31,7 +44,7 @@ On a Ryzen 9 9900X, the Rust terrain benchmark generated **1.52 times as many ch
 
 The Java oracle calls the vanilla server classes through reflection and builds temporary neighbor chunks. These numbers include that overhead and exclude structures, decoration, lighting and disk writes. Full server and Chunky throughput can differ.
 
-[Benchmark setup and all five runs](README/en/README.md#performance)
+[Benchmark setup and individual results](README/en/README.md#performance)
 
 ## Quick start
 
