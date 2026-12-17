@@ -6,16 +6,14 @@ Currently supports **Minecraft Java Edition 26.3** only. Support for other versi
 
 ## Documentation
 
-- ### [English](README/en/README.md)
-- ### [Русский](README/ru/README.md)
-
-[crates.io](https://crates.io/crates/chunker-worldgen) · [Quick start](#quick-start) · [Features](#features) · [Benchmarks](#benchmarks)
+- [English](README/en/README.md)
+- [Русский](README/ru/README.md)
 
 ## Quick start
 
 ### Add the library
 
-Add the following dependency to `Cargo.toml` in your Rust project.
+Add [chunker-worldgen](https://crates.io/crates/chunker-worldgen) to `Cargo.toml` in your Rust project.
 
 ```toml
 [dependencies]
@@ -38,13 +36,15 @@ The example generates 16 Overworld chunks in `target/terrain-example/r.-1.-2.mca
 
 ## Features
 
-- **World generation** - biomes, terrain, caves, structures, ores, trees and structure mobs in all three vanilla dimensions.
+- **[World generation](README/en/README.md#lower-level-api)** - biomes, terrain, caves, structures, ores, trees and structure mobs in all three vanilla dimensions.
 - **Data packs** - load vanilla data from the server JAR and apply the world's enabled packs in order.
-- **Pre-generation** - run parallel jobs with progress reporting, map previews and resumable checkpoints.
+- **[Pre-generation](README/en/README.md#pre-generation-with-24-threads)** - run parallel jobs with progress reporting, map previews and resumable checkpoints.
 - **World files** - read and write NBT and Anvil region files, including external chunks.
-- **Verification** - compare selected generation steps against the original Java server classes.
+- **[Verification](README/en/README.md#development)** - compare selected generation steps against the original Java server classes.
 
 <a id="performance"></a>
+
+See [Limitations](README/en/README.md#what-is-not-implemented) for unsupported world types and generation steps.
 
 ## Benchmarks
 
@@ -62,6 +62,8 @@ The example generates 16 Overworld chunks in `target/terrain-example/r.-1.-2.mca
 
 Medians of three runs on a Ryzen 9 9900X with 24 workers, using adapted copies of a Paper world. Timings exclude server startup and shutdown.
 
+[View the Chunky test setup](README/en/README.md#chunker-vs-chunky)
+
 ### Terrain generation in Rust and Java
 
 The Rust benchmark processed **1.52x as many chunks per second** as the Java test harness on the same 400 Overworld chunks.
@@ -73,11 +75,7 @@ The Rust benchmark processed **1.52x as many chunks per second** as the Java tes
 
 Medians of five single-threaded runs on a Ryzen 9 9900X. The Java harness uses reflection and builds temporary neighbor chunks. This test excludes structures, decoration, lighting and disk writes.
 
-[Reproduce the benchmark](README/en/README.md#single-thread-comparison-with-java) · [24-thread pre-generation](README/en/README.md#pre-generation-with-24-threads) · [chunker vs. Chunky](README/en/README.md#chunker-vs-chunky)
-
-## See also
-
-[Lower-level API](README/en/README.md#lower-level-api) · [Limitations](README/en/README.md#what-is-not-implemented) · [Development](README/en/README.md#development)
+[Reproduce the terrain benchmark](README/en/README.md#single-thread-comparison-with-java)
 
 ## License
 
