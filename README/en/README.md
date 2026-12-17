@@ -399,6 +399,52 @@ chunker --path /path/to/world-a generate --center=0,0 --radius 512 --threads 0 -
 chunker --path /path/to/world-b generate --center=0,0 --radius 512 --threads 0
 ```
 
+### Chunky on Paper
+
+[Chunky](https://modrinth.com/plugin/chunky/version/IGu4woND) runs inside a Minecraft server. Paper keeps ticking and managing loaded chunks while the plugin runs. chunker writes region files with the server stopped. This leaves lighting and initial mob spawning for the server, plus decoration in terrain-only mode.
+
+On the same **4,225 Overworld chunks**, the offline step took **2.73 s** by default or **2.04 s** with `--terrain-only`. The table includes the work needed to bring every target chunk to `full` with Paper and Chunky.
+
+| Workflow | Offline step | Total to `full` | Chunks/s to `full` |
+|---|---:|---:|---:|
+| Chunky, 6 Paper workers (default here) | - | 8.54 s | 494 |
+| Chunky, 24 Paper workers | - | 6.99 s | 605 |
+| chunker + Chunky, 24 workers | 2.73 s | 6.81 s | 620 |
+| chunker `--terrain-only` + Chunky, 24 workers | 2.04 s | 7.14 s | 592 |
+
+Medians of three runs per workflow on the Ryzen 9 9900X. Timings include `save-all flush` and exclude Paper startup and shutdown. The test did not isolate the cost of server ticks.
+
+With 24 workers, the default offline pass reduced median time spent on the running server from **6.99 s to 4.08 s** (42%). Total time to `full` changed by only 0.18 s. Three trials on one area are too few to establish a consistent overall lead.
+
+<details>
+<summary>Server setup and timing</summary>
+
+- Paper 26.3 build 277, Chunky 1.5.120, Temurin 25.0.3 on Windows x86-64. The JVM had 24 logical CPUs available, `-Xms1G -Xmx3G` and one Paper I/O thread. No players joined. Chunky was the only plugin. Empty-server pausing was disabled.
+- Each trial started from a copy of the same Paper world with seed `12345`, structures enabled and no target chunks generated. Each server used a fresh JVM. The default Paper worker count on this machine was six. For the other runs, `chunk-system.worker-threads` was set to 24.
+- Chunky used a square centered at `5120,-3072` with radius `511`. chunker used `--center=5128,-3064 --radius 512 --threads 24`. The tools select boundaries differently. Reading the region files after shutdown confirmed the same 65×65 target chunks in every run, X `288..352` and Z `-224..-160` inclusive.
+- The offline time covers the entire chunker process. Server time runs from the Chunky task start message through confirmation of `save-all flush`. Each combined result sums both stages of the same trial before taking the median. World copying and the final shutdown save are excluded. The test checks chunk status, not block equality.
+
+Paper startup to `Done` took a median of 4.33 s in the 24-worker Chunky-only runs. Use the [Chunky console commands](https://github.com/pop4959/Chunky/wiki/Commands) below in a disposable world. Wait for the completion message before saving.
+
+```text
+chunky world <world-name>
+chunky shape square
+chunky center 5120 -3072
+chunky radius 511
+chunky start
+```
+
+```text
+save-all flush
+```
+
+In a separate check that created a new world at each server launch, Chunky alone took 5.72 s with 24 workers and 7.82 s with six. World creation and JVM warm-up can affect these short runs.
+
+</details>
+
+> [!IMPORTANT]
+> Paper 26.3 build 277 stored generation settings per dimension. chunker could not open that layout directly. For these tests only, a copy of the Overworld settings was placed at the vanilla world-level path in disposable copies. chunker skipped the unsupported `paper` data pack.
+
 ### Single-thread comparison with Java
 
 On a Ryzen 9 9900X, the Rust terrain benchmark generated **1.52 times as many chunks per second** as the Java oracle. Both ran one generation thread over the same 400 Overworld chunks. The table shows medians across five runs.

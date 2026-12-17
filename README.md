@@ -33,6 +33,26 @@ On a Ryzen 9 9900X, chunker generated **1,875 chunks/s** in terrain-only mode an
 
 These are the final rates reported by `chunker generate` across nine jobs per mode, including region writes. With process startup and shutdown included, the medians were 1,788 and 1,239 chunks/s, respectively.
 
+### Chunky on Paper
+
+[Chunky](https://modrinth.com/plugin/chunky/version/IGu4woND) runs inside a Minecraft server. Paper keeps ticking and managing loaded chunks while the plugin runs. chunker writes region files with the server stopped. This leaves lighting and initial mob spawning for the server, plus decoration in terrain-only mode.
+
+On the same **4,225 Overworld chunks**, the offline step took **2.73 s** by default or **2.04 s** with `--terrain-only`. The table includes the work needed to bring every target chunk to `full` with Paper and Chunky.
+
+| Workflow | Offline step | Total to `full` | Chunks/s to `full` |
+|---|---:|---:|---:|
+| Chunky, 6 Paper workers (default here) | - | 8.54 s | 494 |
+| Chunky, 24 Paper workers | - | 6.99 s | 605 |
+| chunker + Chunky, 24 workers | 2.73 s | 6.81 s | 620 |
+| chunker `--terrain-only` + Chunky, 24 workers | 2.04 s | 7.14 s | 592 |
+
+Medians of three runs per workflow on the Ryzen 9 9900X. Timings include `save-all flush` and exclude Paper startup and shutdown. The test did not isolate the cost of server ticks.
+
+With 24 workers, the default offline pass reduced median time spent on the running server from **6.99 s to 4.08 s** (42%). Total time to `full` changed by only 0.18 s. Three trials on one area are too few to establish a consistent overall lead.
+
+> [!IMPORTANT]
+> Paper 26.3 build 277 stored generation settings per dimension. chunker could not open that layout directly. For these tests only, a copy of the Overworld settings was placed at the vanilla world-level path in disposable copies. chunker skipped the unsupported `paper` data pack.
+
 ### Single-thread comparison with Java
 
 On a Ryzen 9 9900X, the Rust terrain benchmark generated **1.52 times as many chunks per second** as the Java oracle. Both ran one generation thread over the same 400 Overworld chunks. The table shows medians across five runs.
