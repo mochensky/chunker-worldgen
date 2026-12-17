@@ -1,28 +1,48 @@
 # chunker-worldgen
 
-Побитово точная реимплементация генерации мира Minecraft: Java Edition на Rust. Для заданного сида, датапаков и измерения генерирует те же чанки, что и ванильный сервер, блок в блок, и записывает их в ванильном формате.
+Библиотека на Rust для генерации миров Minecraft Java Edition 26.3. Позволяет создавать отдельные чанки в памяти или генерировать область существующего мира с записью в файлы Anvil.
 
-Поддерживаемая версия: **Minecraft 26.3** (data version 5023). Код рассчитан на поддержку других версий.
+> [!NOTE]
+> Поддерживается версия данных `5023`. Тесты сверяют отдельные этапы генерации с ванильным сервером. Порядок размещения объектов и случайные параметры сущностей могут отличаться между запусками.
+
+## Содержание
+
+- **Подготовка**
+  - [Возможности](#возможности)
+  - [Требования](#требования)
+  - [Установка](#установка)
+- **Генерация**
+  - [Предгенерация мира](#предгенерация-мира)
+  - [Низкоуровневый API](#низкоуровневый-api)
+- **Справка**
+  - [Что не реализовано](#что-не-реализовано)
+  - [Производительность](#производительность)
+- **О проекте**
+  - [Разработка](#разработка)
+  - [Источники данных](#источники-данных)
+  - [Особенности формата мира](#особенности-формата-мира)
+  - [Лицензия](#лицензия)
+  - [Структура проекта](#структура-проекта)
 
 ## Возможности
 
-- **Биомы** — multi-noise источники с пресетами Верхнего мира и Незера, Энд, фиксированный и шахматный источники.
-- **Рельеф** — noise fill, водоносные слои (aquifers), правила поверхности, рудные жилы, пещеры и каньоны, карты высот.
-- **Структуры** — стартовые точки и ссылки всех типов структур: jigsaw-структуры (деревни, древние города, испытательные камеры, бастионы, ...), крепости Края с кольцами, шахты, крепости Незера, океанские монументы, особняки, города Края и остальные.
-- **Подстройка рельефа** — beardifier: рельеф под деревнями, древними городами и другими структурами формируется как в ванилле.
-- **Фичи** — весь шаг `features`: все размещаемые фичи (руды, деревья, озёра, жеоды, ...), части структур с процессорами, блок-сущности с таблицами лута, запланированные тики.
-- **Мобы структур** — жители, железные големы, кошки и животные в деревнях, пиглины в бастионах, утопленники в подводных руинах, иллагеры в особняках и остальные, с ванильной донастройкой (`Mob.finalizeSpawn`): варианты по биому, типы жителей, снаряжение, зачарования, куриные жокеи и наездники на zombie nautilus.
-- **Ванильные данные во время работы** — worldgen JSON и шаблоны структур читаются из официального jar сервера вместе с датапаками самого мира.
-- **Ванильные форматы** — NBT чанков, region-файлы Anvil (`.mca` / `.mcc`), чтение и запись NBT.
-- **Проверка по ванилле** — тесты запускают настоящие классы сервера и сравнивают результаты побитово.
-- **Предгенерация** — `World` открывает папку сервера или мира и параллельно генерирует область с прогрессом, паузой, продолжением после перезапуска и превью карты.
-- **Скорость** — около 5 мс на чанк рельефа в одном потоке, около 1500 чанков в секунду со структурами и фичами на 24 потоках.
+- **Биомы** - multi-noise источники с пресетами Верхнего мира и Незера, Энд, фиксированный и шахматный источники.
+- **Рельеф** - noise fill, водоносные слои (aquifers), правила поверхности, рудные жилы, пещеры и каньоны, карты высот.
+- **Структуры** - стартовые точки и ссылки всех типов структур: jigsaw-структуры (деревни, древние города, испытательные камеры, бастионы, ...), крепости Края с кольцами, шахты, крепости Незера, океанские монументы, особняки, города Края и остальные.
+- **Подстройка рельефа** - beardifier: рельеф под деревнями, древними городами и другими структурами формируется как в ванилле.
+- **Фичи** - весь шаг `features`: все размещаемые фичи (руды, деревья, озёра, жеоды, ...), части структур с процессорами, блок-сущности с таблицами лута, запланированные тики.
+- **Мобы структур** - жители, железные големы, кошки и животные в деревнях, пиглины в бастионах, утопленники в подводных руинах, иллагеры в особняках и остальные, с ванильной донастройкой (`Mob.finalizeSpawn`): варианты по биому, типы жителей, снаряжение, зачарования, куриные жокеи и наездники на zombie nautilus.
+- **Ванильные данные во время работы** - worldgen JSON и шаблоны структур читаются из официального jar сервера вместе с датапаками самого мира.
+- **Ванильные форматы** - NBT чанков, region-файлы Anvil (`.mca` / `.mcc`), чтение и запись NBT.
+- **Проверка по ванилле** - тесты запускают настоящие классы сервера и сравнивают результаты побитово.
+- **Предгенерация** - `World` открывает папку сервера или мира и параллельно генерирует область с прогрессом, паузой, продолжением после перезапуска и превью карты.
+- **Производительность** - [бенчмарк](#производительность) измеряет скорость генерации рельефа на вашем компьютере.
 
 ## Требования
 
 - Rust 1.90+
 - Доступ в интернет при первом запуске (чтобы скачать jar сервера у Mojang) или jar сервера на диске
-- Java 25 (только для запуска проверочных тестов)
+- JDK 25 для инструментов проверки на Java. Сама библиотека работает без Java.
 
 ## Установка
 
@@ -30,23 +50,24 @@
 
 ```toml
 [dependencies]
-chunker-worldgen = "0.2"
+chunker-worldgen = "0.2.1"
 ```
 
-Остальные крейты подтянутся как его зависимости; добавляйте их сами, только если используете напрямую:
+Добавьте в тот же раздел `[dependencies]` крейты, которые импортируете напрямую. Низкоуровневый пример также использует `serde_json`.
 
 ```toml
-chunker-data = "0.2"
-chunker-anvil = "0.2"
-chunker-nbt = "0.2"
+chunker-data = "0.2.1"
+chunker-anvil = "0.2.1"
+chunker-nbt = "0.2.1"
+serde_json = { version = "1", features = ["arbitrary_precision"] }
 ```
 
 Что делает каждый крейт:
 
-- `chunker-worldgen` — генерация мира
-- `chunker-data` — идентификаторы, датапаки, теги, реестр блоков, поиск и загрузка jar сервера
-- `chunker-anvil` — region-файлы и сжатие чанков
-- `chunker-nbt` — NBT
+- `chunker-worldgen` - генерация мира
+- `chunker-data` - идентификаторы, датапаки, теги, реестр блоков, поиск и загрузка jar сервера
+- `chunker-anvil` - region-файлы и сжатие чанков
+- `chunker-nbt` - NBT
 
 Генерация сильно нагружает процессор, поэтому собирайте в release. Чтобы debug-сборки тоже были пригодны, включите оптимизацию этих крейтов в dev-профиле:
 
@@ -76,55 +97,63 @@ chunker-worldgen = { path = "../chunker-worldgen/crates/chunker-worldgen" }
 chunker-data = { path = "../chunker-worldgen/crates/chunker-data" }
 ```
 
-> **Важно:** `World` и задания — основная точка входа; низкоуровневые модули открывают много внутренностей и могут измениться до первого релиза.
+> [!TIP]
+> Для работы с готовым миром начните с `World` и `JobSpec`. Низкоуровневые модули позволяют управлять отдельными этапами генерации.
 
 ## Предгенерация мира
 
-`World` открывает папку сервера или мира и генерирует его область целиком, как ванилла: рельеф, структуры, фичи и мобов структур. Чанки записываются в region-файлы мира со статусом `features`; свет и спавн животных сервер добавит сам при их загрузке.
+> [!IMPORTANT]
+> Остановите сервер или закройте одиночный мир и сделайте резервную копию перед записью в мир.
+
+`World::open` читает папку мира или сервера. Перед записью задание захватывает `session.lock`. При `decorate: true` чанки сохраняются со статусом `features`. Сервер отвечает за освещение и начальный спавн мобов.
 
 ```rust
-use std::path::PathBuf;
-use chunker_worldgen::job::{JobSpec, Shape};
-use chunker_worldgen::{World, WorldOptions};
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use std::path::PathBuf;
+    use chunker_worldgen::job::{JobSpec, Shape};
+    use chunker_worldgen::{World, WorldOptions};
 
-let world = World::open(WorldOptions {
-    path: PathBuf::from("my-server"),
-    server_jar: None,
-    cache_dir: PathBuf::from("cache"),
-    allow_download: true,
-})?;
+    let world = World::open(WorldOptions {
+        path: PathBuf::from("my-server"),
+        server_jar: None,
+        cache_dir: PathBuf::from("cache"),
+        allow_download: true,
+    })?;
 
-let job = world.start(JobSpec {
-    dimension: "minecraft:overworld".into(),
-    center_x: 0,
-    center_z: 0,
-    radius: 1024,
-    radius_z: None,
-    shape: Shape::Square,
-    skip_existing: true,
-    threads: 0,
-    decorate: true,
-})?;
+    let job = world.start(JobSpec {
+        dimension: "minecraft:overworld".into(),
+        center_x: 0,
+        center_z: 0,
+        radius: 1024,
+        radius_z: None,
+        shape: Shape::Square,
+        skip_existing: true,
+        threads: 0,
+        decorate: true,
+    })?;
 
-while job.is_active() {
-    let s = job.snapshot();
-    println!("{}/{} chunks, {:.0} chunks/s", s.generated_chunks + s.skipped_chunks, s.total_chunks, s.chunks_per_second);
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    while job.is_active() {
+        let s = job.snapshot();
+        println!("{}/{} chunks, {:.0} chunks/s", s.generated_chunks + s.skipped_chunks, s.total_chunks, s.chunks_per_second);
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    world.wait();
+    if let Some(error) = job.snapshot().error {
+        return Err(error.into());
+    }
+    Ok(())
 }
-world.wait();
 ```
-
-> **Важно:** сначала остановите сервер. Задание берёт `session.lock` так же, как сервер, и не запустится, если мир занят.
 
 Что делает задание:
 
-- **Порядок** — сначала регионы ближе к центру; рельеф параллельно, затем шаг `features` в 9 фаз, чтобы соседние чанки никогда не декорировались одновременно.
-- **Существующие чанки** — никогда не перезаписываются. С `skip_existing` они пропускаются и служат соседям источником данных для чтения.
-- **Пауза и продолжение** — `world.pause()`, `world.resume()`, `world.cancel()`. Прогресс хранится в `<мир>/.chunker/job.json`: `World::open` находит незаконченное задание, а `resume()` продолжает его после перезапуска.
-- **Только рельеф** — с `decorate: false` чанки сохраняются со статусом `terrain`, это примерно на треть быстрее; структуры и фичи сервер расставит при первой загрузке чанков.
-- **Сложность и время** — читаются из мира (`level.dat` и `data/minecraft/world_clocks.dat`); от них зависит снаряжение мобов структур.
-- **Превью карты** — `world.previews(&dimension)` хранит картинку карты 128x128 на регион (ванильные цвета карты и биомы) и обновляет её во время работы задания. В Незере карта показывает пол под бедроковым потолком.
-- **Оценка размера** — `world.estimate_chunk_bytes(&spec)` генерирует пробные чанки области так же, как задание, и возвращает размер чанка на диске в байтах; оценка учитывает измерение, датапаки и версию.
+- **Порядок** - сначала регионы ближе к центру; рельеф параллельно, затем шаг `features` в 9 фаз, чтобы соседние чанки никогда не декорировались одновременно.
+- **Существующие чанки** - при `skip_existing: true` сохраняются без изменений. Значение `false` разрешает перезапись чанков в выбранной области.
+- **Пауза и продолжение** - `world.pause()`, `world.resume()`, `world.cancel()`. Прогресс хранится в `<мир>/.chunker/job.json`: `World::open` находит незаконченное задание, а `resume()` продолжает его после перезапуска.
+- **Только рельеф** - при `decorate: false` чанки сохраняются на этапе `terrain`. При их загрузке сервер размещает объекты и части структур.
+- **Сложность и время** - читаются из мира (`level.dat` и `data/minecraft/world_clocks.dat`); от них зависит снаряжение мобов структур.
+- **Превью карты** - `world.previews(&dimension)` хранит картинку карты 128x128 на регион (ванильные цвета карты и биомы) и обновляет её во время работы задания. В Незере карта показывает пол под бедроковым потолком. `PreviewStore::overview(level, x, z)` охватывает до `2^level × 2^level` регионов на один тайл.
+- **Оценка размера** - `world.estimate_chunk_bytes(&spec)` генерирует пробные чанки области так же, как задание, и возвращает размер чанка на диске в байтах; оценка учитывает измерение, датапаки и версию.
 
 Поля `JobSpec`:
 
@@ -132,39 +161,48 @@ world.wait();
 |---|---|
 | `dimension` | id измерения, например `minecraft:overworld`, `minecraft:the_nether` |
 | `center_x`, `center_z` | центр в координатах блоков |
-| `radius` | радиус в блоках (у прямоугольника — половина ширины по X) |
-| `radius_z` | половина длины по Z у `Rectangle`; `None` для остальных форм |
+| `radius` | радиус в блоках (у прямоугольника - половина ширины по X) |
+| `radius_z` | половина длины прямоугольника по Z. При `None` используется `radius`. Для других фигур поле игнорируется. |
 | `shape` | `Square`, `Circle` или `Rectangle`; чанк входит в область, если в неё попадает его центр |
-| `skip_existing` | не трогать уже существующие чанки |
-| `threads` | число рабочих потоков, `0` — все ядра |
+| `skip_existing` | `true` сохраняет существующие чанки, `false` разрешает их перезапись |
+| `threads` | число рабочих потоков, `0` - все ядра |
 | `decorate` | выполнять шаг `features` (структуры, фичи, мобы) |
 
-Полная программа — [`examples/pregenerate.rs`](../../crates/chunker-worldgen/examples/pregenerate.rs):
+Полный [пример pregenerate](../../crates/chunker-worldgen/examples/pregenerate.rs) продолжает приостановленное задание, если оно есть. Иначе он создаёт квадрат вокруг `0,0` в Верхнем мире.
 
 ```bash
-cargo run --release --example pregenerate -- <папка сервера или мира> 512
+cargo run --release --example pregenerate -- /path/to/server 512
 ```
 
 ## Низкоуровневый API
 
-Части, из которых собрано задание, можно использовать напрямую. Шаги ниже генерируют рельеф отдельных чанков в памяти; полная программа — [`examples/terrain.rs`](../../crates/chunker-worldgen/examples/terrain.rs).
+Части, из которых собрано задание, можно использовать напрямую. Шаги ниже генерируют рельеф отдельных чанков в памяти; полная программа - [`examples/terrain.rs`](../../crates/chunker-worldgen/examples/terrain.rs).
 
 ### Шаг 1: Загрузите ванильные данные
 
 `vanilla::locate` ищет jar сервера: явно указанный путь, папку сервера (`versions/<v>/server-<v>.jar`, `cache/mojang_<v>.jar` у Paper, любой jar в папке), папку кэша. Если ничего не найдено и загрузка разрешена, он скачивает jar у Mojang и проверяет его SHA-1.
 
+Выполните шаги с 1 по 4 по порядку внутри функции, которая возвращает `Result<(), Box<dyn std::error::Error>>`.
+
 ```rust
+use std::path::Path;
 use std::sync::Arc;
 use chunker_data::{DataPacks, McVersion, PackSource, blocks::BlockRegistry, vanilla};
 use chunker_worldgen::registry::WorldgenRegistries;
 
+let server_dir = Path::new("vanilla/26.3");
+let cache_dir = Path::new("target/server-jars");
+let (seed, cx, cz) = (12345_i64, -12_i32, -56_i32);
 let version = McVersion::V26_3;
 let jar = vanilla::locate(version, None, Some(server_dir), cache_dir, true)?;
 
 let mut packs = DataPacks::new();
 packs.push(jar.vanilla_pack()?);
-// Датапаки мира добавляются сверху, в порядке из level.dat
-packs.push(PackSource::directory(world_dir.join("datapacks/my_pack")));
+// Необязательный локальный датапак
+let pack = Path::new("my-world/datapacks/my_pack");
+if pack.is_dir() {
+    packs.push(PackSource::directory(pack));
+}
 
 let registries = Arc::new(WorldgenRegistries::new(packs, BlockRegistry::for_version(version)));
 ```
@@ -226,6 +264,9 @@ println!("surface: {} at y={y}", chunk.blocks.describe(chunk.get_block(8, y, 8))
 
 ### Шаг 4: Сохраните чанк
 
+> [!WARNING]
+> `Region::empty` создаёт пустой регион. Если записать его поверх файла мира, весь регион будет заменён. Для примера используйте новую папку.
+
 ```rust
 use chunker_anvil::{Compression, Region, RegionPos};
 use chunker_worldgen::chunk::serialize::write_chunk;
@@ -234,7 +275,9 @@ let mut region = Region::empty(RegionPos::of_chunk(cx, cz));
 let nbt = write_chunk(&chunk, &biomes, version.data_version(), 0);
 let index = (cx & 31) as usize + (cz & 31) as usize * 32;
 region.set_nbt(index, &nbt, Compression::Zlib, chunker_anvil::now_timestamp());
-region.save(&world_dir.join("dimensions/minecraft/overworld/region"))?;
+let output = Path::new("chunker-region-example");
+std::fs::create_dir(output)?;
+region.save(output)?;
 ```
 
 Сервер, открывший мир, продолжает генерацию сохранённых чанков с их статуса: здесь с `terrain`, поэтому фичи, свет и мобов он добавит сам. Структур в таких чанках не будет: стартовые точки структур относятся к более раннему шагу, см. [Структуры и фичи](#структуры-и-фичи).
@@ -242,7 +285,7 @@ region.save(&world_dir.join("dimensions/minecraft/overworld/region"))?;
 ### Шаг 5: Запустите пример
 
 ```bash
-cargo run --release --example terrain -- <сид> <чанк x> <чанк z> <папка вывода>
+cargo run --release --example terrain -- 12345 -12 -56 target/terrain-example
 ```
 
 Все аргументы необязательные. Со значениями по умолчанию вы увидите:
@@ -260,13 +303,17 @@ wrote target/terrain-example/r.-1.-2.mca
 
 ```rust
 use chunker_worldgen::entity::{Difficulty, SpawnSettings};
+use chunker_worldgen::feature::FeatureEnv;
 
-features.spawn = SpawnSettings {
-    difficulty: Difficulty::Hard,
-    clock_time: 1_920_000,
-    game_time: 1_920_000,
-    halloween: false,
-};
+fn configure_spawn(features: &mut FeatureEnv) {
+
+    features.spawn = SpawnSettings {
+        difficulty: Difficulty::Hard,
+        clock_time: 1_920_000,
+        game_time: 1_920_000,
+        halloween: false,
+    };
+}
 ```
 
 По умолчанию это новый мир на нормальной сложности. Несколько значений ванилла берёт из незасеянного генератора самой сущности (бонусные атрибуты зомби, поворот шалкеров); с конкретным запуском ванилы они совпасть не могут и берутся из генератора, засеянного позицией сущности.
@@ -290,6 +337,8 @@ features.spawn = SpawnSettings {
 ```rust
 use chunker_anvil::{Region, RegionPos};
 
+let region_dir = std::path::Path::new("target/terrain-example");
+let (x, z) = (-1, -2);
 let region = Region::load(region_dir, RegionPos::new(x, z))?;
 for index in 0..1024 {
     let Some(raw) = region.get(index) else { continue };
@@ -310,8 +359,8 @@ cargo run --release --example read_region -- target/terrain-example -1 -2
 
 ## Что не реализовано
 
-- `light` — сервер пересчитывает свет чанков, сохранённых без него.
-- Начальный спавн мобов (шаг `spawn`) — сервер выполняет его при первой загрузке чанка.
+- `light` - сервер пересчитывает свет чанков, сохранённых без него.
+- Начальный спавн мобов (шаг `spawn`) - сервер выполняет его при первой загрузке чанка.
 - Смешивание со старыми чанками, плоский и отладочный типы мира.
 
 ## Производительность
@@ -321,7 +370,7 @@ cargo run --release --example read_region -- target/terrain-example -1 -2
 - рельеф: около 5 мс на чанк в одном потоке, около 2100 чанков в секунду на 24 потоках;
 - рельеф со структурами и фичами: около 1500 чанков в секунду на 24 потоках.
 
-Для сравнения, ванильный сервер и Chunky обычно генерируют 100-300 чанков в секунду.
+Скорость зависит от сида, измерения, датапаков, процессора и накопителя.
 
 Однопоточный бенчмарк с разбивкой по этапам генерации:
 
@@ -341,7 +390,8 @@ cargo test --release --workspace
 
 `cargo xtask vanilla` складывает всё в `vanilla/26.3/` (исключено из git): jar сервера и библиотеки, извлечённую папку `data/`, отчёты datagen и декомпилированные исходники в `src/`.
 
-> **Важно:** код и данные Mojang нельзя коммитить.
+> [!IMPORTANT]
+> Не добавляйте загруженные исходники и данные Mojang в Git.
 
 Ещё две команды пересоздают таблицы, встроенные в `crates/chunker-data/data/<версия>/`:
 
@@ -352,7 +402,7 @@ cargo xtask extract    # остальные таблицы, через орак�
 
 ### Тесты
 
-[`tools/oracle`](../../tools/oracle) — небольшая программа на Java, которая запускает настоящие классы сервера и отвечает на запросы: значения функций плотности, биомы, рельеф чанка, стартовые точки структур, результат декорирования области 3x3. Тесты в `crates/chunker-worldgen/tests/` обращаются к нему и сравнивают результаты побитово: биты float, id состояний блоков, карты высот, блок-сущности, тики и сущности.
+[`tools/oracle`](../../tools/oracle) - небольшая программа на Java, которая запускает настоящие классы сервера и отвечает на запросы: значения функций плотности, биомы, рельеф чанка, стартовые точки структур, результат декорирования области 3x3. Тесты в `crates/chunker-worldgen/tests/` обращаются к нему и сравнивают результаты побитово: биты float, id состояний блоков, карты высот, блок-сущности, тики и сущности.
 
 | Тест | Что проверяет |
 |---|---|
@@ -365,9 +415,9 @@ cargo xtask extract    # остальные таблицы, через орак�
 
 Сущности сравниваются как полный NBT: обе стороны загружаются и снова сохраняются ванильными классами, поэтому значения по умолчанию не важны, важно только то, что задала генерация. Значения, которые ванилла берёт из незасеянного генератора сущности, в сравнение не входят.
 
-Без `vanilla/` и скомпилированного оракула эти тесты пропускаются, поэтому `cargo test` работает всегда.
+Если файлы Java-оракула отсутствуют, зависимые от них тесты пропускают сравнения. Чтобы проверить совпадение с ванильным сервером, сначала подготовьте оракул.
 
-Каждый оракул — это JVM, которая загружает весь сервер. Одновременно запускается не больше `CHUNKER_ORACLES` (по умолчанию 2) на тестовый бинарник, каждый с кучей `CHUNKER_ORACLE_XMX` (по умолчанию `2g`). Если JVM падает, тест завершается с ошибкой "oracle exited early"; её stderr сохраняется в `target/oracle-work/`.
+Каждый оракул - это JVM, которая загружает весь сервер. Одновременно запускается не больше `CHUNKER_ORACLES` (по умолчанию 2) на тестовый бинарник, каждый с кучей `CHUNKER_ORACLE_XMX` (по умолчанию `2g`). Если JVM падает, тест завершается с ошибкой "oracle exited early"; её stderr сохраняется в `target/oracle-work/`.
 
 ### Дополнительные проверки
 
@@ -381,20 +431,23 @@ CHUNKER_STRUCTURES=minecraft:monument cargo test --release --test oracle_feature
 CHUNKER_DIM=nether CHUNKER_STRUCTURES=1 cargo test --release --test oracle_features full_decoration_matches_vanilla -- --ignored
 
 # Одна фича в заданной точке
-CHUNKER_PLACE=<фича>@x,y,z@seed CHUNKER_FEATURE_CHUNKS=cx,cz cargo test --release --test oracle_features single_feature -- --ignored
+CHUNKER_PLACE=minecraft:bush@-184,71,-888@12345 CHUNKER_FEATURE_CHUNKS=-12,-56 cargo test --test oracle_features single_feature -- --ignored
 ```
 
-Другие переменные:
+> [!NOTE]
+> Если в `single_feature` данные блоков совпадают, а в конце ответа Java виден лишний разделитель `##`, проверьте, разместился ли хотя бы один блок. При пустом журнале размещения разделитель может попасть в сравнение.
 
-- `CHUNKER_DIM` — `overworld`, `nether` или `end`
-- `CHUNKER_PIECE`, `CHUNKER_ALL_CHUNKS`, `CHUNKER_GRID_R` — сужают или расширяют `structure_pieces_match_vanilla`
-- `CHUNKER_FEATURES` — фичи для `feature_hits`, который ищет чанки, где ванилла их размещает
-- `CHUNKER_STRUCTURE_GRID`, `CHUNKER_STRUCTURE_SETS`, `CHUNKER_STRUCTURE_CHUNKS` — область поиска `oracle_structures`
-- `CHUNKER_ORACLE_LOG=1` — при расхождении фич выводит первый отличающийся `setBlock`
-- `CHUNKER_SABOTAGE=1` — намеренно ломает нашу сторону в тестах beardifier и фич; тогда они должны падать
-- `CHUNKER_DIFFICULTY`, `CHUNKER_CLOCK`, `CHUNKER_GAME_TIME` — состояние мира для мобов структур (`hard` и часы `1920000` дают больше всего снаряжения и зачарований)
-- `CHUNKER_ENTITY_LOG=<файл>` — дописывает ванильные сущности каждого сравнённого чанка, чтобы видеть, что покрыл прогон
-- `CHUNKER_LOG_WINDOW=<n>` — выводит `n` вызовов `setBlock` вокруг первого расхождения
+**Другие переменные**
+
+- `CHUNKER_DIM` - `overworld`, `nether` или `end`
+- `CHUNKER_PIECE`, `CHUNKER_ALL_CHUNKS`, `CHUNKER_GRID_R` - сужают или расширяют `structure_pieces_match_vanilla`
+- `CHUNKER_FEATURES` - фичи для `feature_hits`, который ищет чанки, где ванилла их размещает
+- `CHUNKER_STRUCTURE_GRID`, `CHUNKER_STRUCTURE_SETS`, `CHUNKER_STRUCTURE_CHUNKS` - область поиска `oracle_structures`
+- `CHUNKER_ORACLE_LOG=1` - при расхождении фич выводит первый отличающийся `setBlock`
+- `CHUNKER_SABOTAGE=1` - намеренно ломает нашу сторону в тестах beardifier и фич; тогда они должны падать
+- `CHUNKER_DIFFICULTY`, `CHUNKER_CLOCK`, `CHUNKER_GAME_TIME` - состояние мира для мобов структур (`hard` и часы `1920000` дают больше всего снаряжения и зачарований)
+- `CHUNKER_ENTITY_LOG=<файл>` - дописывает ванильные сущности каждого сравнённого чанка, чтобы видеть, что покрыл прогон
+- `CHUNKER_LOG_WINDOW=<n>` - выводит `n` вызовов `setBlock` вокруг первого расхождения
 
 ### Добавление шага генерации
 
@@ -404,37 +457,37 @@ CHUNKER_PLACE=<фича>@x,y,z@seed CHUNKER_FEATURE_CHUNKS=cx,cz cargo test --re
 
 ### Правила побитовой точности
 
-1. Функции плотности в 26.3 работают с `float`, координаты шума — с `double`. Сохраняйте типы операндов и порядок вычислений Java-кода: `int * float` приводит int, `float * double` расширяет float. Не используйте `mul_add`.
+1. Функции плотности в 26.3 работают с `float`, координаты шума - с `double`. Сохраняйте типы операндов и порядок вычислений Java-кода: `int * float` приводит int, `float * double` расширяет float. Не используйте `mul_add`.
 2. Не используйте `f32::max/min/signum/round` из Rust. Используйте `math::{max_f32, min_f32, signum_f32, round_f32}`: они повторяют поведение Java для NaN, знакового нуля и округления. То же для `floor_div` и `floor_mod`.
 3. Целочисленная арифметика в Java переполняется по кругу. Используйте `wrapping_*` везде, где возможно переполнение (хэши, сиды).
 4. Точечная выборка (`sample_value`) и объёмная (`sample_volume`) в ванилле дают разные результаты (`interpolated` накапливает шаги в объёмном режиме, `mul` пропускает второй аргумент при 0 только в точечном). Перенесены обе; всегда вызывайте ту, что вызывает ванилла.
 5. Кэши меняют результаты: ячейка кэша, заполненная объёмной выборкой, отвечает на последующие точечные выборки внутри этого объёма. Порядок выборок через один `SamplerContext` должен совпадать с ванильным: построение aquifer, `doFill`, `buildSurface` (компиляция его правил заполняет плотности рудных жил), карверы.
-6. Gson сохраняет десятичный текст чисел JSON, поэтому `Codec.FLOAT` — это `Float.parseFloat(text)`, а не `(float) Double.parseDouble(text)`. Используйте `codec::as_f32`.
+6. Gson сохраняет десятичный текст чисел JSON, поэтому `Codec.FLOAT` - это `Float.parseFloat(text)`, а не `(float) Double.parseDouble(text)`. Используйте `codec::as_f32`.
 7. Поиск в R-дереве `Climate` начинается с последнего результата текущего потока (`ThreadLocal` в ванилле), поэтому при равенстве результат зависит от истории. У нас тоже thread local.
 8. Порядок компиляции правил поверхности и кэширование ленивых условий в точности следуют `MaterialRuleContext`.
-9. `Math.sin` и `Math.cos` — интринсики HotSpot. `math::trig` округляет корректно, что совпадает с Java кроме примерно 0,15% входов. `Math.pow` и `Math.log` могут отличаться от системной libm на один ulp; они используются всего в нескольких местах.
-10. В коде фич сохраняйте сравнения Java для NaN (`!(d < 0.0)` — не то же самое, что `d >= 0.0`), обходите `HashSet` через `java::JavaHashSet`, сохраняйте стабильность сортировок и сверяйте декомпилированные циклы с байткодом.
+9. `Math.sin` и `Math.cos` - интринсики HotSpot. `math::trig` округляет корректно, что совпадает с Java кроме примерно 0,15% входов. `Math.pow` и `Math.log` могут отличаться от системной libm на один ulp; они используются всего в нескольких местах.
+10. В коде фич сохраняйте сравнения Java для NaN (`!(d < 0.0)` - не то же самое, что `d >= 0.0`), обходите `HashSet` через `java::JavaHashSet`, сохраняйте стабильность сортировок и сверяйте декомпилированные циклы с байткодом.
 11. Ванилла меняет общие части структур в `postProcess` (позиции шаблонов, высоту земли у scattered-структур, флаги сундуков и спавнеров). Решает первый чанк, который размещает часть; это повторено через внутреннюю изменяемость.
-12. Порядок `postProcess`: структуры по шагу генерации и порядку в реестре, стартовые точки одной структуры — в порядке `LongOpenHashSet` ссылок чанка. Все стартовые точки чанка используют одну общую область записи.
+12. Порядок `postProcess`: структуры по шагу генерации и порядку в реестре, стартовые точки одной структуры - в порядке `LongOpenHashSet` ссылок чанка. Все стартовые точки чанка используют одну общую область записи.
 
 Декомпилированные исходники не всегда точны. Если код выглядит странно, проверьте байткод:
 
 ```bash
-javap -c -p -cp vanilla/26.3/server-26.3.jar net.minecraft.world.level.levelgen.SomeClass
+javap -c -p -cp vanilla/26.3/server-26.3.jar net.minecraft.world.level.levelgen.Aquifer
 ```
 
 ### Добавление версии Minecraft
 
 `chunker_data::McVersion` перечисляет поддерживаемые версии. У каждой версии свои таблицы в `crates/chunker-data/data/<версия>/` и, где поведение ваниллы отличается, свои ветки в коде генерации.
 
-1. Выполните `cargo xtask vanilla --version <v>` и `cargo xtask extract --version <v>`.
+1. Выполните `cargo xtask vanilla --version <v>` и `cargo xtask blocks --version <v>`, `cargo xtask oracle --version <v>`, `cargo xtask extract --version <v>`.
 2. Добавьте вариант в `McVersion`.
 3. Сравните декомпилированные пакеты `levelgen` с предыдущей версией и перенесите различия.
 4. Расширьте тесты на новую версию.
 
 ### Стиль кода
 
-- `cargo fmt` и `cargo clippy --workspace --all-targets` должны проходить без предупреждений (проверяется в CI).
+- `cargo fmt --all -- --check` и `cargo clippy --workspace --all-targets -- -D warnings` должны проходить без предупреждений (проверяется в CI).
 - Doc-комментарии называют ванильный оригинал (``/// `Aquifer.computeSubstance` ``), чтобы исходник было легко найти.
 - Комментарии объясняют, почему код повторяет особенность ваниллы, а не что он делает.
 - Никаких `unwrap()` на данных датапаков: возвращайте ошибки `anyhow` с контекстом.
@@ -447,9 +500,9 @@ javap -c -p -cp vanilla/26.3/server-26.3.jar net.minecraft.world.level.levelgen.
 
 Worldgen JSON (настройки шума, функции плотности, биомы, структуры, фичи, теги) и шаблоны структур читаются во время работы из jar сервера. Датапаки добавляются сверху в порядке `DataPacks.Enabled` из `level.dat`:
 
-- `vanilla` — корень jar;
-- `file/<имя>` — `<мир>/datapacks/<имя>` (папка или zip);
-- любое другое имя — встроенный feature pack в jar (`data/minecraft/datapacks/<имя>/`).
+- `vanilla` - корень jar;
+- `file/<имя>` - `<мир>/datapacks/<имя>` (папка или zip);
+- любое другое имя - встроенный feature pack в jar (`data/minecraft/datapacks/<имя>/`).
 
 Более поздние датапаки переопределяют ранние; теги объединяются, если в них не указан `replace`.
 
@@ -457,15 +510,15 @@ Worldgen JSON (настройки шума, функции плотности, �
 
 Часть данных задаётся в Java-коде, а не в датапаке. Они извлекаются один раз для каждой версии и встраиваются из `crates/chunker-data/data/<версия>/`:
 
-- `blocks.txt` — блоки, свойства и состояния в порядке реестра;
-- `block_flags.txt` — свойства каждого состояния: воздух, жидкость, твёрдость, заменяемость, свет, прочные грани, коллизия, waterlogging и другие;
-- `block_colors.txt` — цвет каждого состояния на карте;
-- `block_classes.txt` — цепочка Java-классов каждого блока;
-- `block_transforms.txt` — результат `rotate` и `mirror` для каждого состояния;
-- `block_shapes.txt` — проверки соединения стен;
-- `block_entities.nbt` — новая блок-сущность каждого блока до и после загрузки;
-- `entity_attributes.txt` — значения атрибутов по умолчанию для каждого типа сущности;
-- `item_enchantable.txt` — значение `enchantable` каждого предмета.
+- `blocks.txt` - блоки, свойства и состояния в порядке реестра;
+- `block_flags.txt` - свойства каждого состояния: воздух, жидкость, твёрдость, заменяемость, свет, прочные грани, коллизия, waterlogging и другие;
+- `block_colors.txt` - цвет каждого состояния на карте;
+- `block_classes.txt` - цепочка Java-классов каждого блока;
+- `block_transforms.txt` - результат `rotate` и `mirror` для каждого состояния;
+- `block_shapes.txt` - проверки соединения стен;
+- `block_entities.nbt` - новая блок-сущность каждого блока до и после загрузки;
+- `entity_attributes.txt` - значения атрибутов по умолчанию для каждого типа сущности;
+- `item_enchantable.txt` - значение `enchantable` каждого предмета.
 
 Списки параметров Верхнего мира и Незера ванилла тоже строит в коде. Они перенесены на Rust (`biome/overworld_builder.rs`) и проверяются по отчёту datagen.
 
@@ -474,51 +527,49 @@ Worldgen JSON (настройки шума, функции плотности, �
 - Измерения хранятся в `<мир>/dimensions/<namespace>/<path>/region`, включая Верхний мир.
 - Настройки генерации мира лежат в `<мир>/data/minecraft/world_gen_settings.dat`. В старых мирах они были в `level.dat`.
 - Статусы чанков: `empty`, `structure_starts`, `structure_references`, `biomes`, `terrain`, `features`, `initialize_light`, `light`, `spawn`, `full`. Шаг `terrain` заменил `noise`, `surface` и `carvers`.
-- Состояние блока по умолчанию записывается в палитру просто id блока, любое другое — как `{"id": ..., "properties": {...}}`. Палитра, где есть и то и другое, оборачивает строки в `{"": "minecraft:stone"}`.
+- Состояние блока по умолчанию записывается в палитру просто id блока, любое другое - как `{"id": ..., "properties": {...}}`. Палитра, где есть и то и другое, оборачивает строки в `{"": "minecraft:stone"}`.
 - Чанки размером от 256 секторов записываются в `c.<x>.<z>.mcc` рядом с region-файлом.
-
-## Структура проекта
-
-```
-├── crates/
-│   ├── chunker-worldgen/      — генерация мира
-│   │   ├── examples/          — pregenerate, terrain, read_region, bench_terrain
-│   │   └── tests/             — проверочные тесты по ванилле
-│   ├── chunker-data/          — датапаки, теги, реестр блоков, поиск jar сервера
-│   │   └── data/<версия>/     — встроенные таблицы
-│   ├── chunker-anvil/         — region-файлы
-│   └── chunker-nbt/           — NBT
-├── tools/oracle/              — Java-оракул, запускающий настоящие классы сервера
-├── xtask/                     — команды vanilla, blocks, oracle и extract
-└── vanilla/<версия>/          — сервер, извлечённые данные и декомпилированные исходники (не в git)
-```
-
-Модули `chunker-worldgen` и ванильные классы, которые они переносят:
-
-```
-src/
-├── world/             — World: открытие папки сервера или мира, датапаки, измерения, управление заданиями
-├── job/               — задания предгенерации: порядок регионов, фазы рельефа и декорирования, запись регионов, продолжение
-├── preview.rs         — превью карты: ванильные цвета карты, карты биомов, PNG-тайлы
-├── math/              — Mth, семантика java.lang.Math, Interval, корректно округлённые sin/cos
-├── java.rs            — порядок обхода java.util.HashSet
-├── random/            — LegacyRandomSource, XoroshiroRandomSource, WorldgenRandom, RandomSupport
-├── noise/             — шумы Перлина, симплекс, normal и blended
-├── density/           — функции плотности: парсер, DensityFunctionCompiler, сэмплеры, CubicSpline
-├── random_state.rs    — RandomState
-├── settings.rs        — NoiseGeneratorSettings, NoiseRouter
-├── biome/             — Climate, источники биомов, OverworldBiomeBuilder, BiomeManager
-├── chunk/             — ProtoChunk, LevelChunkSection, Heightmap, сериализация чанка
-├── terrain/           — NoiseChunk, Aquifer, правила поверхности, карверы, Beardifier, buildTerrain
-├── providers.rs       — IntProvider, FloatProvider, HeightProvider, WeightedList
-├── block_set.rs       — теги блоков как множества состояний
-├── structure/         — размещение, стартовые точки, части, jigsaw, шаблоны, процессоры, все типы структур
-├── entity/            — Mob.finalizeSpawn мобов структур, варианты при спавне, зачарование снаряжения
-└── feature/           — WorldGenRegion, размещаемые и настраиваемые фичи, поведение блоков, все типы фич, деревья
-```
 
 ## Лицензия
 
 MIT или Apache-2.0, на ваш выбор. См. [LICENSE-MIT](../../LICENSE-MIT) и [LICENSE-APACHE](../../LICENSE-APACHE).
 
 Не является официальным продуктом Minecraft. Не одобрено и не связано с Mojang или Microsoft.
+
+## Структура проекта
+
+```
+├── crates/
+│   ├── chunker-anvil/           - файлы регионов и сжатие чанков
+│   ├── chunker-data/            - датапаки, реестры и поиск JAR-файла
+│   │   └── data/26.3/           - встроенные таблицы
+│   ├── chunker-nbt/             - чтение и запись NBT
+│   └── chunker-worldgen/
+│       ├── examples/            - pregenerate, terrain, read_region, bench_terrain
+│       ├── src/
+│       │   ├── biome/           - Climate, источники биомов, OverworldBiomeBuilder, BiomeManager
+│       │   ├── chunk/           - ProtoChunk, LevelChunkSection, Heightmap, сериализация чанка
+│       │   ├── density/         - функции плотности: парсер, DensityFunctionCompiler, сэмплеры, CubicSpline
+│       │   ├── entity/          - Mob.finalizeSpawn мобов структур, варианты при спавне, зачарование снаряжения
+│       │   ├── feature/         - WorldGenRegion, размещаемые и настраиваемые фичи, поведение блоков, все типы фич, деревья
+│       │   ├── job/             - задания предгенерации: порядок регионов, фазы рельефа и декорирования, запись регионов, продолжение
+│       │   ├── math/            - Mth, семантика java.lang.Math, Interval, корректно округлённые sin/cos
+│       │   ├── noise/           - шумы Перлина, симплекс, normal и blended
+│       │   ├── random/          - LegacyRandomSource, XoroshiroRandomSource, WorldgenRandom, RandomSupport
+│       │   ├── structure/       - размещение, стартовые точки, части, jigsaw, шаблоны, процессоры, все типы структур
+│       │   ├── terrain/         - NoiseChunk, Aquifer, правила поверхности, карверы, Beardifier, buildTerrain
+│       │   ├── world/           - World: открытие папки сервера или мира, датапаки, измерения, управление заданиями
+│       │   ├── block_set.rs     - теги блоков как множества состояний
+│       │   ├── codec.rs         - разбор чисел JSON
+│       │   ├── java.rs          - порядок обхода java.util.HashSet
+│       │   ├── lib.rs           - публичные модули и экспорты
+│       │   ├── preview.rs       - превью регионов и обзорные тайлы
+│       │   ├── providers.rs     - IntProvider, FloatProvider, HeightProvider, WeightedList
+│       │   ├── random_state.rs  - RandomState
+│       │   ├── registry.rs      - реестры генерации мира
+│       │   └── settings.rs      - NoiseGeneratorSettings, NoiseRouter
+│       └── tests/               - сравнение с ванильным сервером
+├── tools/oracle/                - Java-оракул
+├── xtask/                       - vanilla, blocks, oracle, extract
+└── Cargo.toml
+```

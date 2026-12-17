@@ -1,28 +1,48 @@
 # chunker-worldgen
 
-A bit-exact Rust reimplementation of Minecraft: Java Edition world generation. For a given seed, data packs and dimension it generates the same chunks as the vanilla server, block for block, and writes them in the vanilla format.
+A Rust library for Minecraft Java Edition 26.3 world generation. Generate individual chunks in memory or pre-generate an area of an existing world and save it as Anvil region files.
 
-Supported version: **Minecraft 26.3** (data version 5023). The code is designed to support more versions.
+> [!NOTE]
+> The supported data version is `5023`. Tests compare individual generation steps with vanilla. Decoration order and unseeded entity values can vary between runs.
+
+## Contents
+
+- **Setup**
+  - [Features](#features)
+  - [Requirements](#requirements)
+  - [Installation](#installation)
+- **Generation**
+  - [Pre-generating a world](#pre-generating-a-world)
+  - [Lower-level API](#lower-level-api)
+- **Reference**
+  - [What is not implemented](#what-is-not-implemented)
+  - [Performance](#performance)
+- **Project details**
+  - [Development](#development)
+  - [Data sources](#data-sources)
+  - [World format notes](#world-format-notes)
+  - [License](#license)
+  - [Project structure](#project-structure)
 
 ## Features
 
-- **Biomes** — multi-noise sources with the Overworld and Nether presets, The End, fixed and checkerboard sources.
-- **Terrain** — noise fill, aquifers, surface rules, ore veins, caves and canyons, heightmaps.
-- **Structures** — starts and references of every structure type: jigsaw structures (villages, ancient cities, trial chambers, bastions, ...), strongholds with their rings, mineshafts, fortresses, monuments, mansions, End cities and the rest.
-- **Terrain adaptation** — the beardifier: terrain under villages, ancient cities and other structures is shaped like in vanilla.
-- **Features** — the whole `features` step: every placed feature (ores, trees, lakes, geodes, ...), structure pieces with processors, block entities with loot tables, scheduled ticks.
-- **Structure mobs** — villagers, iron golems, cats and farm animals in villages, piglins in bastions, drowned in ocean ruins, illagers in mansions and the rest, finalized like vanilla (`Mob.finalizeSpawn`): variants by biome, villager types, equipment, enchantments, chicken and zombie nautilus jockeys.
-- **Vanilla data at runtime** — worldgen JSON and structure templates are read from the official server jar, together with the world's own data packs.
-- **Vanilla formats** — chunk NBT, Anvil region files (`.mca` / `.mcc`), NBT reading and writing.
-- **Verified against vanilla** — the tests run the real server classes and compare the results bit for bit.
-- **Pre-generation** — `World` opens a server or world folder and generates an area in parallel, with progress, pause, resume after a restart and map previews.
-- **Speed** — about 5 ms per chunk of terrain on one thread, about 1500 chunks per second with structures and features on 24 threads.
+- **Biomes** - multi-noise sources with the Overworld and Nether presets, The End, fixed and checkerboard sources.
+- **Terrain** - noise fill, aquifers, surface rules, ore veins, caves and canyons, heightmaps.
+- **Structures** - starts and references of every structure type: jigsaw structures (villages, ancient cities, trial chambers, bastions, ...), strongholds with their rings, mineshafts, fortresses, monuments, mansions, End cities and the rest.
+- **Terrain adaptation** - the beardifier: terrain under villages, ancient cities and other structures is shaped like in vanilla.
+- **Features** - the whole `features` step: every placed feature (ores, trees, lakes, geodes, ...), structure pieces with processors, block entities with loot tables, scheduled ticks.
+- **Structure mobs** - villagers, iron golems, cats and farm animals in villages, piglins in bastions, drowned in ocean ruins, illagers in mansions and the rest, finalized like vanilla (`Mob.finalizeSpawn`): variants by biome, villager types, equipment, enchantments, chicken and zombie nautilus jockeys.
+- **Vanilla data at runtime** - worldgen JSON and structure templates are read from the official server jar, together with the world's own data packs.
+- **Vanilla formats** - chunk NBT, Anvil region files (`.mca` / `.mcc`), NBT reading and writing.
+- **Verified against vanilla** - the tests run the real server classes and compare the results bit for bit.
+- **Pre-generation** - `World` opens a server or world folder and generates an area in parallel, with progress, pause, resume after a restart and map previews.
+- **Performance** - use [the benchmark](#performance) to measure terrain generation on your hardware.
 
 ## Requirements
 
 - Rust 1.90+
 - Internet access on the first run (to download the server jar from Mojang), or a server jar on disk
-- Java 25 (only for running the verification tests)
+- JDK 25 for the Java verification tools. The Rust library runs without Java.
 
 ## Installation
 
@@ -30,23 +50,24 @@ Supported version: **Minecraft 26.3** (data version 5023). The code is designed 
 
 ```toml
 [dependencies]
-chunker-worldgen = "0.2"
+chunker-worldgen = "0.2.1"
 ```
 
-The other crates come along as its dependencies; add them yourself only if you use them directly:
+Add any crates you import directly to the same `[dependencies]` section. The lower-level example also uses `serde_json`.
 
 ```toml
-chunker-data = "0.2"
-chunker-anvil = "0.2"
-chunker-nbt = "0.2"
+chunker-data = "0.2.1"
+chunker-anvil = "0.2.1"
+chunker-nbt = "0.2.1"
+serde_json = { version = "1", features = ["arbitrary_precision"] }
 ```
 
 What each crate does:
 
-- `chunker-worldgen` — world generation
-- `chunker-data` — identifiers, data packs, tags, block registry, server jar lookup and download
-- `chunker-anvil` — region files and chunk compression
-- `chunker-nbt` — NBT
+- `chunker-worldgen` - world generation
+- `chunker-data` - identifiers, data packs, tags, block registry, server jar lookup and download
+- `chunker-anvil` - region files and chunk compression
+- `chunker-nbt` - NBT
 
 Generation is CPU-heavy, so build in release mode. To keep debug builds usable, optimize these crates in your dev profile:
 
@@ -76,55 +97,63 @@ chunker-worldgen = { path = "../chunker-worldgen/crates/chunker-worldgen" }
 chunker-data = { path = "../chunker-worldgen/crates/chunker-data" }
 ```
 
-> **Important:** `World` and the jobs are the stable entry point; the lower-level modules expose many internals and may change before the first release.
+> [!TIP]
+> Start with `World` and `JobSpec` for existing worlds. Use the lower-level modules when you need to control individual generation steps.
 
 ## Pre-generating a world
 
-`World` opens a server or world folder and generates an area of it with everything vanilla generates: terrain, structures, features and structure mobs. Chunks are written to the world's region files at the `features` status; the server adds light and spawns animals when it loads them.
+> [!IMPORTANT]
+> Stop the server or close the single-player world and make a backup before writing to it.
+
+`World::open` reads the server or world folder. A job takes `session.lock` before writing. With `decorate: true` it saves chunks at `features`, leaving lighting and initial mob spawning to the server.
 
 ```rust
-use std::path::PathBuf;
-use chunker_worldgen::job::{JobSpec, Shape};
-use chunker_worldgen::{World, WorldOptions};
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use std::path::PathBuf;
+    use chunker_worldgen::job::{JobSpec, Shape};
+    use chunker_worldgen::{World, WorldOptions};
 
-let world = World::open(WorldOptions {
-    path: PathBuf::from("my-server"),
-    server_jar: None,
-    cache_dir: PathBuf::from("cache"),
-    allow_download: true,
-})?;
+    let world = World::open(WorldOptions {
+        path: PathBuf::from("my-server"),
+        server_jar: None,
+        cache_dir: PathBuf::from("cache"),
+        allow_download: true,
+    })?;
 
-let job = world.start(JobSpec {
-    dimension: "minecraft:overworld".into(),
-    center_x: 0,
-    center_z: 0,
-    radius: 1024,
-    radius_z: None,
-    shape: Shape::Square,
-    skip_existing: true,
-    threads: 0,
-    decorate: true,
-})?;
+    let job = world.start(JobSpec {
+        dimension: "minecraft:overworld".into(),
+        center_x: 0,
+        center_z: 0,
+        radius: 1024,
+        radius_z: None,
+        shape: Shape::Square,
+        skip_existing: true,
+        threads: 0,
+        decorate: true,
+    })?;
 
-while job.is_active() {
-    let s = job.snapshot();
-    println!("{}/{} chunks, {:.0} chunks/s", s.generated_chunks + s.skipped_chunks, s.total_chunks, s.chunks_per_second);
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    while job.is_active() {
+        let s = job.snapshot();
+        println!("{}/{} chunks, {:.0} chunks/s", s.generated_chunks + s.skipped_chunks, s.total_chunks, s.chunks_per_second);
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    world.wait();
+    if let Some(error) = job.snapshot().error {
+        return Err(error.into());
+    }
+    Ok(())
 }
-world.wait();
 ```
-
-> **Important:** stop the server first. The job takes `session.lock` like the server does and fails if the world is in use.
 
 What the job does:
 
-- **Order** — regions nearest to the center first; terrain in parallel, then the `features` step in 9 phases, so that neighbouring chunks are never decorated at the same time.
-- **Existing chunks** — never overwritten. With `skip_existing` they are skipped, and they stand in for reads of their neighbours.
-- **Pause and resume** — `world.pause()`, `world.resume()`, `world.cancel()`. Progress is saved in `<world>/.chunker/job.json`: `World::open` finds an unfinished job, and `resume()` continues it after a restart.
-- **Terrain only** — `decorate: false` saves chunks at `terrain`, about a third faster; the server then places structures and features when the chunks first load.
-- **Difficulty and time** — read from the world (`level.dat` and `data/minecraft/world_clocks.dat`); structure mobs get their equipment from them.
-- **Map previews** — `world.previews(&dimension)` keeps a 128x128 map image per region (vanilla map colours and biomes), updated while the job runs. In the Nether the map shows the floor below the bedrock roof.
-- **Size estimate** — `world.estimate_chunk_bytes(&spec)` generates sample chunks of the area like the job does and returns the bytes per chunk on disk, so it follows the dimension, the data packs and the version.
+- **Order** - regions nearest to the center first; terrain in parallel, then the `features` step in 9 phases, so that neighbouring chunks are never decorated at the same time.
+- **Existing chunks** - `skip_existing: true` preserves saved chunks. Setting it to `false` allows regeneration of existing chunks in the selected area.
+- **Pause and resume** - `world.pause()`, `world.resume()`, `world.cancel()`. Progress is saved in `<world>/.chunker/job.json`: `World::open` finds an unfinished job, and `resume()` continues it after a restart.
+- **Terrain only** - `decorate: false` saves chunks at `terrain`. The server places features and structure pieces when the chunks load.
+- **Difficulty and time** - read from the world (`level.dat` and `data/minecraft/world_clocks.dat`); structure mobs get their equipment from them.
+- **Map previews** - `world.previews(&dimension)` keeps a 128x128 map image per region (vanilla map colours and biomes), updated while the job runs. In the Nether the map shows the floor below the bedrock roof. `PreviewStore::overview(level, x, z)` covers up to `2^level × 2^level` regions per tile.
+- **Size estimate** - `world.estimate_chunk_bytes(&spec)` generates sample chunks of the area like the job does and returns the bytes per chunk on disk, so it follows the dimension, the data packs and the version.
 
 `JobSpec` fields:
 
@@ -133,16 +162,16 @@ What the job does:
 | `dimension` | dimension id, e.g. `minecraft:overworld`, `minecraft:the_nether` |
 | `center_x`, `center_z` | center in block coordinates |
 | `radius` | radius in blocks (half the width along x for a rectangle) |
-| `radius_z` | half the length along z of a `Rectangle`; `None` for the other shapes |
+| `radius_z` | half the rectangle length along Z. `None` uses `radius`. Other shapes ignore this field. |
 | `shape` | `Square`, `Circle` or `Rectangle`; a chunk belongs to the area when its center does |
-| `skip_existing` | leave chunks that already exist as they are |
+| `skip_existing` | `true` preserves existing chunks, `false` allows replacement |
 | `threads` | worker threads, `0` for all CPUs |
 | `decorate` | run the `features` step (structures, features, mobs) |
 
-The full program is [`examples/pregenerate.rs`](../../crates/chunker-worldgen/examples/pregenerate.rs):
+The complete [pregenerate example](../../crates/chunker-worldgen/examples/pregenerate.rs) resumes a paused job if one exists. Otherwise it starts a square around `0,0` in the Overworld.
 
 ```bash
-cargo run --release --example pregenerate -- <server or world folder> 512
+cargo run --release --example pregenerate -- /path/to/server 512
 ```
 
 ## Lower-level API
@@ -153,18 +182,27 @@ The parts a job is built from can be used directly. The steps below generate the
 
 `vanilla::locate` looks for the server jar: an explicit path, a server folder (`versions/<v>/server-<v>.jar`, Paper's `cache/mojang_<v>.jar`, any jar in the folder), a cache folder. If nothing is found and downloading is allowed, it downloads the jar from Mojang and checks its SHA-1.
 
+Run steps 1 to 4 in order inside a function that returns `Result<(), Box<dyn std::error::Error>>`.
+
 ```rust
+use std::path::Path;
 use std::sync::Arc;
 use chunker_data::{DataPacks, McVersion, PackSource, blocks::BlockRegistry, vanilla};
 use chunker_worldgen::registry::WorldgenRegistries;
 
+let server_dir = Path::new("vanilla/26.3");
+let cache_dir = Path::new("target/server-jars");
+let (seed, cx, cz) = (12345_i64, -12_i32, -56_i32);
 let version = McVersion::V26_3;
 let jar = vanilla::locate(version, None, Some(server_dir), cache_dir, true)?;
 
 let mut packs = DataPacks::new();
 packs.push(jar.vanilla_pack()?);
-// The world's own data packs go on top, in the order of level.dat
-packs.push(PackSource::directory(world_dir.join("datapacks/my_pack")));
+// Optional local data pack
+let pack = Path::new("my-world/datapacks/my_pack");
+if pack.is_dir() {
+    packs.push(PackSource::directory(pack));
+}
 
 let registries = Arc::new(WorldgenRegistries::new(packs, BlockRegistry::for_version(version)));
 ```
@@ -226,6 +264,9 @@ println!("surface: {} at y={y}", chunk.blocks.describe(chunk.get_block(8, y, 8))
 
 ### Step 4: Save the chunk
 
+> [!WARNING]
+> `Region::empty` starts a new region. Saving it over a world file would replace the entire region. Use a new output directory for this example.
+
 ```rust
 use chunker_anvil::{Compression, Region, RegionPos};
 use chunker_worldgen::chunk::serialize::write_chunk;
@@ -234,7 +275,9 @@ let mut region = Region::empty(RegionPos::of_chunk(cx, cz));
 let nbt = write_chunk(&chunk, &biomes, version.data_version(), 0);
 let index = (cx & 31) as usize + (cz & 31) as usize * 32;
 region.set_nbt(index, &nbt, Compression::Zlib, chunker_anvil::now_timestamp());
-region.save(&world_dir.join("dimensions/minecraft/overworld/region"))?;
+let output = Path::new("chunker-region-example");
+std::fs::create_dir(output)?;
+region.save(output)?;
 ```
 
 A server that opens the world continues generating saved chunks from their status: here from `terrain`, so it adds features, light and mobs itself. Structures are not added to such chunks: structure starts belong to an earlier step, see [Structures and features](#structures-and-features).
@@ -242,7 +285,7 @@ A server that opens the world continues generating saved chunks from their statu
 ### Step 5: Run the example
 
 ```bash
-cargo run --release --example terrain -- <seed> <chunk x> <chunk z> <output folder>
+cargo run --release --example terrain -- 12345 -12 -56 target/terrain-example
 ```
 
 All arguments are optional. With the defaults you will see:
@@ -260,13 +303,17 @@ Structure mobs depend on the world: their armor and enchantments get more likely
 
 ```rust
 use chunker_worldgen::entity::{Difficulty, SpawnSettings};
+use chunker_worldgen::feature::FeatureEnv;
 
-features.spawn = SpawnSettings {
-    difficulty: Difficulty::Hard,
-    clock_time: 1_920_000,
-    game_time: 1_920_000,
-    halloween: false,
-};
+fn configure_spawn(features: &mut FeatureEnv) {
+
+    features.spawn = SpawnSettings {
+        difficulty: Difficulty::Hard,
+        clock_time: 1_920_000,
+        game_time: 1_920_000,
+        halloween: false,
+    };
+}
 ```
 
 The default is a new world on normal difficulty. A few values vanilla takes from an unseeded random of each entity (bonus attributes of zombies, the yaw of shulkers) can't match a particular vanilla run; they are drawn from a random seeded by the entity position.
@@ -290,6 +337,8 @@ Use the build height of the dimension type: `-64` and `384` for the Overworld, `
 ```rust
 use chunker_anvil::{Region, RegionPos};
 
+let region_dir = std::path::Path::new("target/terrain-example");
+let (x, z) = (-1, -2);
 let region = Region::load(region_dir, RegionPos::new(x, z))?;
 for index in 0..1024 {
     let Some(raw) = region.get(index) else { continue };
@@ -310,8 +359,8 @@ A decorated chunk needs its neighbours: it is decorated together with the 8 chun
 
 ## What is not implemented
 
-- `light` — the server relights chunks saved without light.
-- Initial mob spawning (the `spawn` step) — the server runs it when the chunk first loads.
+- `light` - the server relights chunks saved without light.
+- Initial mob spawning (the `spawn` step) - the server runs it when the chunk first loads.
 - Blending of old chunks, flat and debug world types.
 
 ## Performance
@@ -321,7 +370,7 @@ Measured on a Ryzen 9 9900X:
 - terrain: about 5 ms per chunk on one thread, about 2100 chunks per second on 24 threads;
 - terrain with structures and features: about 1500 chunks per second on 24 threads.
 
-For comparison, the vanilla server and Chunky usually generate 100-300 chunks per second.
+Throughput varies with the seed, selected dimension, data packs, processor and storage.
 
 Single-thread benchmark with a breakdown by generation phase:
 
@@ -341,7 +390,8 @@ cargo test --release --workspace
 
 `cargo xtask vanilla` puts everything into `vanilla/26.3/` (excluded from git): the server jar and libraries, the extracted `data/`, the datagen reports and the decompiled sources in `src/`.
 
-> **Important:** Mojang code and data must never be committed.
+> [!IMPORTANT]
+> Keep the downloaded Mojang code and data out of Git.
 
 Two more commands regenerate the tables embedded in `crates/chunker-data/data/<version>/`:
 
@@ -365,7 +415,7 @@ cargo xtask extract    # the other tables, via the oracle
 
 Entities are compared as complete NBT: both sides are loaded and saved again by the vanilla classes, so defaults don't matter, only what generation set. Values vanilla draws from an unseeded random of the entity are left out of the comparison.
 
-Without `vanilla/` and the compiled oracle these tests are skipped, so `cargo test` always works.
+Tests that need the Java oracle skip their comparisons when the required files are missing. A passing Rust test suite alone does not confirm vanilla parity.
 
 Each oracle is a JVM that loads the whole server. At most `CHUNKER_ORACLES` (2 by default) run at the same time per test binary, each with `CHUNKER_ORACLE_XMX` (`2g` by default) of heap. If a JVM dies, the test fails with "oracle exited early"; its stderr is kept in `target/oracle-work/`.
 
@@ -381,20 +431,23 @@ CHUNKER_STRUCTURES=minecraft:monument cargo test --release --test oracle_feature
 CHUNKER_DIM=nether CHUNKER_STRUCTURES=1 cargo test --release --test oracle_features full_decoration_matches_vanilla -- --ignored
 
 # One configured feature at a position
-CHUNKER_PLACE=<feature>@x,y,z@seed CHUNKER_FEATURE_CHUNKS=cx,cz cargo test --release --test oracle_features single_feature -- --ignored
+CHUNKER_PLACE=minecraft:bush@-184,71,-888@12345 CHUNKER_FEATURE_CHUNKS=-12,-56 cargo test --test oracle_features single_feature -- --ignored
 ```
 
-Other variables:
+> [!NOTE]
+> If `single_feature` reports matching block data and the only extra text is a trailing `##` on the Java side, check whether the feature placed any blocks. An empty placement log can leave that separator in the comparison.
 
-- `CHUNKER_DIM` — `overworld`, `nether` or `end`
-- `CHUNKER_PIECE`, `CHUNKER_ALL_CHUNKS`, `CHUNKER_GRID_R` — narrow or widen `structure_pieces_match_vanilla`
-- `CHUNKER_FEATURES` — features for `feature_hits`, which searches chunks where vanilla places them
-- `CHUNKER_STRUCTURE_GRID`, `CHUNKER_STRUCTURE_SETS`, `CHUNKER_STRUCTURE_CHUNKS` — the search area of `oracle_structures`
-- `CHUNKER_ORACLE_LOG=1` — a failing feature comparison prints the first differing `setBlock`
-- `CHUNKER_SABOTAGE=1` — breaks our side on purpose in the beardifier and feature tests; they must fail then
-- `CHUNKER_DIFFICULTY`, `CHUNKER_CLOCK`, `CHUNKER_GAME_TIME` — the world state for structure mobs (`hard` with a clock of `1920000` gives the most equipment and enchantments)
-- `CHUNKER_ENTITY_LOG=<file>` — appends vanilla's entities of every compared chunk, to see what a run covered
-- `CHUNKER_LOG_WINDOW=<n>` — prints `n` `setBlock` calls around the first difference
+**Other variables**
+
+- `CHUNKER_DIM` - `overworld`, `nether` or `end`
+- `CHUNKER_PIECE`, `CHUNKER_ALL_CHUNKS`, `CHUNKER_GRID_R` - narrow or widen `structure_pieces_match_vanilla`
+- `CHUNKER_FEATURES` - features for `feature_hits`, which searches chunks where vanilla places them
+- `CHUNKER_STRUCTURE_GRID`, `CHUNKER_STRUCTURE_SETS`, `CHUNKER_STRUCTURE_CHUNKS` - the search area of `oracle_structures`
+- `CHUNKER_ORACLE_LOG=1` - a failing feature comparison prints the first differing `setBlock`
+- `CHUNKER_SABOTAGE=1` - breaks our side on purpose in the beardifier and feature tests; they must fail then
+- `CHUNKER_DIFFICULTY`, `CHUNKER_CLOCK`, `CHUNKER_GAME_TIME` - the world state for structure mobs (`hard` with a clock of `1920000` gives the most equipment and enchantments)
+- `CHUNKER_ENTITY_LOG=<file>` - appends vanilla's entities of every compared chunk, to see what a run covered
+- `CHUNKER_LOG_WINDOW=<n>` - prints `n` `setBlock` calls around the first difference
 
 ### Adding a generation step
 
@@ -420,21 +473,21 @@ Other variables:
 The decompiled sources are not always exact. If a piece of code looks strange, check the bytecode:
 
 ```bash
-javap -c -p -cp vanilla/26.3/server-26.3.jar net.minecraft.world.level.levelgen.SomeClass
+javap -c -p -cp vanilla/26.3/server-26.3.jar net.minecraft.world.level.levelgen.Aquifer
 ```
 
 ### Adding a Minecraft version
 
 `chunker_data::McVersion` lists the supported versions. Each version has its own tables in `crates/chunker-data/data/<version>/` and, where vanilla behaviour differs, its own branches in the generation code.
 
-1. Run `cargo xtask vanilla --version <v>` and `cargo xtask extract --version <v>`.
+1. Run `cargo xtask vanilla --version <v>` and `cargo xtask blocks --version <v>`, `cargo xtask oracle --version <v>`, `cargo xtask extract --version <v>`.
 2. Add the `McVersion` variant.
 3. Compare the decompiled `levelgen` packages with the previous version and port the differences.
 4. Extend the tests to the new version.
 
 ### Code style
 
-- `cargo fmt` and `cargo clippy --workspace --all-targets` must pass without warnings (checked by CI).
+- `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings` must pass without warnings (checked by CI).
 - Doc comments name the vanilla original (``/// `Aquifer.computeSubstance` ``), so the source is easy to find.
 - Comments explain why the code follows a vanilla quirk, not what it does.
 - No `unwrap()` on data pack input: return `anyhow` errors with context.
@@ -447,9 +500,9 @@ For hot code: do not clone an `Arc` per block or sample, resolve registry lookup
 
 Worldgen JSON (noise settings, density functions, biomes, structures, features, tags) and structure templates are read at runtime from the server jar. Data packs are added on top in the order of `DataPacks.Enabled` from `level.dat`:
 
-- `vanilla` — the root of the jar;
-- `file/<name>` — `<world>/datapacks/<name>` (a folder or a zip);
-- any other name — a built-in feature pack in the jar (`data/minecraft/datapacks/<name>/`).
+- `vanilla` - the root of the jar;
+- `file/<name>` - `<world>/datapacks/<name>` (a folder or a zip);
+- any other name - a built-in feature pack in the jar (`data/minecraft/datapacks/<name>/`).
 
 Later packs override earlier ones; tags are merged unless they set `replace`.
 
@@ -457,15 +510,15 @@ Later packs override earlier ones; tags are merged unless they set `replace`.
 
 Some data is defined in Java code, not in the data pack. It is extracted once per version and embedded from `crates/chunker-data/data/<version>/`:
 
-- `blocks.txt` — blocks, properties and states in registry order;
-- `block_flags.txt` — properties of each state: air, fluid, solid, replaceable, light, sturdy faces, collision, waterlogging and others;
-- `block_colors.txt` — map colour of each state;
-- `block_classes.txt` — the Java class chain of each block;
-- `block_transforms.txt` — the result of `rotate` and `mirror` for each state;
-- `block_shapes.txt` — wall connection tests;
-- `block_entities.nbt` — a new block entity of each block, before and after loading;
-- `entity_attributes.txt` — default attribute values of each entity type;
-- `item_enchantable.txt` — the `enchantable` value of each item.
+- `blocks.txt` - blocks, properties and states in registry order;
+- `block_flags.txt` - properties of each state: air, fluid, solid, replaceable, light, sturdy faces, collision, waterlogging and others;
+- `block_colors.txt` - map colour of each state;
+- `block_classes.txt` - the Java class chain of each block;
+- `block_transforms.txt` - the result of `rotate` and `mirror` for each state;
+- `block_shapes.txt` - wall connection tests;
+- `block_entities.nbt` - a new block entity of each block, before and after loading;
+- `entity_attributes.txt` - default attribute values of each entity type;
+- `item_enchantable.txt` - the `enchantable` value of each item.
 
 The Overworld and Nether parameter lists are built in code by vanilla too. They are ported as Rust (`biome/overworld_builder.rs`) and checked against the datagen report.
 
@@ -477,48 +530,46 @@ The Overworld and Nether parameter lists are built in code by vanilla too. They 
 - A default block state in a palette is written as the bare block id, any other state as `{"id": ..., "properties": {...}}`. A palette that mixes both wraps the strings as `{"": "minecraft:stone"}`.
 - Chunks of 256 sectors or more are written to `c.<x>.<z>.mcc` next to the region file.
 
-## Project structure
-
-```
-├── crates/
-│   ├── chunker-worldgen/      — world generation
-│   │   ├── examples/          — pregenerate, terrain, read_region, bench_terrain
-│   │   └── tests/             — verification tests against vanilla
-│   ├── chunker-data/          — data packs, tags, block registry, server jar lookup
-│   │   └── data/<version>/    — embedded tables
-│   ├── chunker-anvil/         — region files
-│   └── chunker-nbt/           — NBT
-├── tools/oracle/              — Java oracle running the real server classes
-├── xtask/                     — vanilla, blocks, oracle and extract commands
-└── vanilla/<version>/         — server, extracted data and decompiled sources (not in git)
-```
-
-Modules of `chunker-worldgen` and the vanilla classes they port:
-
-```
-src/
-├── world/             — World: opening a server or world folder, data packs, dimensions, job control
-├── job/               — pre-generation jobs: region order, terrain and decoration phases, region writing, resume
-├── preview.rs         — map previews: vanilla map colours, biome maps, PNG tiles
-├── math/              — Mth, java.lang.Math semantics, Interval, correctly rounded sin/cos
-├── java.rs            — java.util.HashSet iteration order
-├── random/            — LegacyRandomSource, XoroshiroRandomSource, WorldgenRandom, RandomSupport
-├── noise/             — Perlin, simplex, normal and blended noise
-├── density/           — density functions: parser, DensityFunctionCompiler, samplers, CubicSpline
-├── random_state.rs    — RandomState
-├── settings.rs        — NoiseGeneratorSettings, NoiseRouter
-├── biome/             — Climate, biome sources, OverworldBiomeBuilder, BiomeManager
-├── chunk/             — ProtoChunk, LevelChunkSection, Heightmap, chunk serialization
-├── terrain/           — NoiseChunk, Aquifer, surface rules, carvers, Beardifier, buildTerrain
-├── providers.rs       — IntProvider, FloatProvider, HeightProvider, WeightedList
-├── block_set.rs       — block tags as sets of states
-├── structure/         — placement, starts, pieces, jigsaw, templates, processors, every structure type
-├── entity/            — Mob.finalizeSpawn of structure mobs, spawn variants, enchanting of spawn equipment
-└── feature/           — WorldGenRegion, placed and configured features, block behaviour, every feature type, trees
-```
-
 ## License
 
 MIT or Apache-2.0, at your option. See [LICENSE-MIT](../../LICENSE-MIT) and [LICENSE-APACHE](../../LICENSE-APACHE).
 
 Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.
+
+## Project structure
+
+```
+├── crates/
+│   ├── chunker-anvil/           - region files and chunk compression
+│   ├── chunker-data/            - data packs, registries and server JAR lookup
+│   │   └── data/26.3/           - embedded tables
+│   ├── chunker-nbt/             - NBT reader and writer
+│   └── chunker-worldgen/
+│       ├── examples/            - pregenerate, terrain, read_region, bench_terrain
+│       ├── src/
+│       │   ├── biome/           - Climate, biome sources, OverworldBiomeBuilder, BiomeManager
+│       │   ├── chunk/           - ProtoChunk, LevelChunkSection, Heightmap, chunk serialization
+│       │   ├── density/         - density functions: parser, DensityFunctionCompiler, samplers, CubicSpline
+│       │   ├── entity/          - Mob.finalizeSpawn of structure mobs, spawn variants, enchanting of spawn equipment
+│       │   ├── feature/         - WorldGenRegion, placed and configured features, block behaviour, every feature type, trees
+│       │   ├── job/             - pre-generation jobs: region order, terrain and decoration phases, region writing, resume
+│       │   ├── math/            - Mth, java.lang.Math semantics, Interval, correctly rounded sin/cos
+│       │   ├── noise/           - Perlin, simplex, normal and blended noise
+│       │   ├── random/          - LegacyRandomSource, XoroshiroRandomSource, WorldgenRandom, RandomSupport
+│       │   ├── structure/       - placement, starts, pieces, jigsaw, templates, processors, every structure type
+│       │   ├── terrain/         - NoiseChunk, Aquifer, surface rules, carvers, Beardifier, buildTerrain
+│       │   ├── world/           - World: opening a server or world folder, data packs, dimensions, job control
+│       │   ├── block_set.rs     - block tags as sets of states
+│       │   ├── codec.rs         - JSON number parsing
+│       │   ├── java.rs          - java.util.HashSet iteration order
+│       │   ├── lib.rs           - public modules and exports
+│       │   ├── preview.rs       - region previews and overview tiles
+│       │   ├── providers.rs     - IntProvider, FloatProvider, HeightProvider, WeightedList
+│       │   ├── random_state.rs  - RandomState
+│       │   ├── registry.rs      - world generation registries
+│       │   └── settings.rs      - NoiseGeneratorSettings, NoiseRouter
+│       └── tests/               - comparisons with vanilla
+├── tools/oracle/                - Java verification tool
+├── xtask/                       - vanilla, blocks, oracle, extract
+└── Cargo.toml
+```
