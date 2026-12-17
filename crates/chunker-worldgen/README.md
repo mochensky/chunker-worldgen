@@ -1,6 +1,8 @@
 # chunker-worldgen
 
-A Rust library for Minecraft Java Edition 26.3 world generation. Generate individual chunks in memory or pre-generate an area of an existing world and save it as Anvil region files.
+A Rust library for Minecraft Java Edition world generation. Generate individual chunks in memory or pre-generate an area of an existing world and save it as Anvil region files.
+
+Only **Minecraft Java Edition 26.3** is currently supported. Support for other versions is planned.
 
 > [!NOTE]
 > This is an unofficial project. It is not affiliated with or endorsed by Mojang or Microsoft.

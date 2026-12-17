@@ -1,6 +1,8 @@
 # chunker-data
 
-Data packs, block registries and server JAR lookup for [chunker-worldgen](https://github.com/mochensky/chunker-worldgen). Supports Minecraft Java Edition 26.3.
+Data packs, block registries and server JAR lookup for [chunker-worldgen](https://github.com/mochensky/chunker-worldgen).
+
+Only **Minecraft Java Edition 26.3** is currently supported. Support for other versions is planned.
 
 ## Features
 
