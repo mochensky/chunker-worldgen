@@ -22,6 +22,29 @@ Only **Minecraft Java Edition 26.3** is currently supported. Support for other v
 
 ## Performance
 
+### chunker vs. Chunky
+
+On the same 4,225 Overworld chunks with 24 workers, **chunker cut the time spent generating on a running server by 42%**, from 6.99 s to 4.08 s. Including the offline step, the total time to `full` fell from 6.99 s to 6.81 s.
+
+| Metric | [Chunky on Paper](https://modrinth.com/plugin/chunky/version/IGu4woND) | chunker | chunker `--terrain-only` |
+|---|---:|---:|---:|
+| Status after the first pass | `full` | `features` | `terrain` |
+| First pass | 6.99 s | **2.73 s** | **2.04 s** |
+| Chunks/s in the first pass | 605 | **1,545** | **2,073** |
+| First-pass throughput vs. Chunky | 1.00× | **2.56×** | **3.43×** |
+| Time on the running server | 6.99 s | **4.08 s** | 5.12 s |
+| Total time to `full` | 6.99 s | **6.81 s** | 7.14 s |
+| Chunks/s to `full` | 605 | **620** | 592 |
+
+**The first pass covers different work.** Chunky runs inside Paper and produces fully generated chunks. Both chunker modes run offline. Paper still handles lighting and initial mob spawning, plus decoration in terrain-only mode. We ran Chunky on Paper to finish both sets of pre-generated chunks and verified every target chunk reached `full`.
+
+Medians of three runs per workflow on a Ryzen 9 9900X. Each total is the median of the paired times. Server time includes `save-all flush` and excludes startup and shutdown. With Paper's default six workers on this machine, Chunky alone took 8.54 s (494 chunks/s). Paper also handles game ticks and loaded chunks during generation. We did not measure that overhead separately.
+
+The 0.18 s difference to `full` is too small to establish a consistent overall lead from three runs on one area.
+
+> [!IMPORTANT]
+> Paper 26.3 build 277 stored generation settings per dimension. chunker could not open that layout directly. For these tests only, a copy of the Overworld settings was placed at the vanilla world-level path in disposable copies. chunker skipped the unsupported `paper` data pack.
+
 ### Pre-generation with 24 threads
 
 On a Ryzen 9 9900X, chunker generated **1,875 chunks/s** in terrain-only mode and **1,287 chunks/s** in the default mode. Skipping decoration increased median job throughput by **46%**.
@@ -32,26 +55,6 @@ On a Ryzen 9 9900X, chunker generated **1,875 chunks/s** in terrain-only mode an
 | Default | **1,287** | Handle lighting and initial mob spawning |
 
 These are the final rates reported by `chunker generate` across nine jobs per mode, including region writes. With process startup and shutdown included, the medians were 1,788 and 1,239 chunks/s, respectively.
-
-### Chunky on Paper
-
-[Chunky](https://modrinth.com/plugin/chunky/version/IGu4woND) runs inside a Minecraft server. Paper keeps ticking and managing loaded chunks while the plugin runs. chunker writes region files with the server stopped. This leaves lighting and initial mob spawning for the server, plus decoration in terrain-only mode.
-
-On the same **4,225 Overworld chunks**, the offline step took **2.73 s** by default or **2.04 s** with `--terrain-only`. The table includes the work needed to bring every target chunk to `full` with Paper and Chunky.
-
-| Workflow | Offline step | Total to `full` | Chunks/s to `full` |
-|---|---:|---:|---:|
-| Chunky, 6 Paper workers (default here) | - | 8.54 s | 494 |
-| Chunky, 24 Paper workers | - | 6.99 s | 605 |
-| chunker + Chunky, 24 workers | 2.73 s | 6.81 s | 620 |
-| chunker `--terrain-only` + Chunky, 24 workers | 2.04 s | 7.14 s | 592 |
-
-Medians of three runs per workflow on the Ryzen 9 9900X. Timings include `save-all flush` and exclude Paper startup and shutdown. The test did not isolate the cost of server ticks.
-
-With 24 workers, the default offline pass reduced median time spent on the running server from **6.99 s to 4.08 s** (42%). Total time to `full` changed by only 0.18 s. Three trials on one area are too few to establish a consistent overall lead.
-
-> [!IMPORTANT]
-> Paper 26.3 build 277 stored generation settings per dimension. chunker could not open that layout directly. For these tests only, a copy of the Overworld settings was placed at the vanilla world-level path in disposable copies. chunker skipped the unsupported `paper` data pack.
 
 ### Single-thread comparison with Java
 
