@@ -4,7 +4,12 @@ A Rust library for Minecraft world generation. Generate individual chunks in mem
 
 Currently supports **Minecraft Java Edition 26.3** only. Support for other versions is planned.
 
-[crates.io](https://crates.io/crates/chunker-worldgen) · [Quick start](#quick-start) · [Features](#features) · [Benchmarks](#benchmarks) · [Documentation](#documentation)
+## Documentation
+
+- ### [English](README/en/README.md)
+- ### [Русский](README/ru/README.md)
+
+[crates.io](https://crates.io/crates/chunker-worldgen) · [Quick start](#quick-start) · [Features](#features) · [Benchmarks](#benchmarks)
 
 ## Quick start
 
@@ -70,9 +75,7 @@ Medians of five single-threaded runs on a Ryzen 9 9900X. The Java harness uses r
 
 [Reproduce the benchmark](README/en/README.md#single-thread-comparison-with-java) · [24-thread pre-generation](README/en/README.md#pre-generation-with-24-threads) · [chunker vs. Chunky](README/en/README.md#chunker-vs-chunky)
 
-## Documentation
-
-[English guide](README/en/README.md) · [Русский](README/ru/README.md)
+## See also
 
 [Lower-level API](README/en/README.md#lower-level-api) · [Limitations](README/en/README.md#what-is-not-implemented) · [Development](README/en/README.md#development)
 
