@@ -18,6 +18,19 @@ A Rust library for Minecraft Java Edition 26.3 world generation. Generate indivi
 - **World files** - read and write NBT and Anvil region files, including external chunks.
 - **Verification** - compare selected generation steps against the original Java server classes.
 
+## Performance
+
+On a Ryzen 9 9900X, the Rust terrain benchmark generated **1.52 times as many chunks per second** as the Java oracle. Both ran one generation thread over the same 400 Overworld chunks. The table shows medians across five runs.
+
+| Implementation | Median time per chunk | Chunks/s |
+|---|---:|---:|
+| chunker-worldgen 0.2.1 (Rust) | **5.17 ms** | **194** |
+| Minecraft 26.3 (Java oracle) | 7.85 ms | 127 |
+
+The Java oracle calls the vanilla server classes through reflection and builds temporary neighbor chunks. These numbers include that overhead and exclude structures, decoration, lighting and disk writes. Full server and Chunky throughput can differ.
+
+[Benchmark setup and all five runs](README/en/README.md#performance)
+
 ## Quick start
 
 Add the library to your `Cargo.toml`.

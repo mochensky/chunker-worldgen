@@ -365,18 +365,77 @@ cargo run --release --example read_region -- target/terrain-example -1 -2
 
 ## Производительность
 
-Замеры на Ryzen 9 9900X:
+На Ryzen 9 9900X тест генерации рельефа на Rust обработал **в 1,52 раза больше чанков в секунду**, чем Java-оракул. Обе реализации работали в один поток на одних и тех же 400 чанках Верхнего мира. В таблице приведены медианы пяти проходов.
 
-- рельеф: около 5 мс на чанк в одном потоке, около 2100 чанков в секунду на 24 потоках;
-- рельеф со структурами и фичами: около 1500 чанков в секунду на 24 потоках.
+| Реализация | Медиана времени на чанк | Чанков/с |
+|---|---:|---:|
+| chunker-worldgen 0.2.1 (Rust) | **5,17 мс** | **194** |
+| Minecraft 26.3 (Java-оракул) | 7,85 мс | 127 |
 
-Скорость зависит от сида, измерения, датапаков, процессора и накопителя.
+Java-оракул вызывает методы ванильного сервера через reflection и создаёт временные соседние чанки. Это время входит в замер. Структуры, декорации, освещение и запись на диск исключены. Скорость полноценного сервера и плагина Chunky в этом тесте не измерялась.
 
-Однопоточный бенчмарк с разбивкой по этапам генерации:
+**Условия теста**
 
-```bash
-cargo run --release --example bench_terrain -- 500
+- Windows x86-64, AMD Ryzen 9 9900X, Rust 1.99.0 (профиль release), Temurin 25.0.3 с максимальным размером кучи 2 ГБ.
+- Minecraft 26.3, Верхний мир, сид `12345`. Координаты чанков по X от `300` до `319`, по Z от `-200` до `-181`. Каждый проход обрабатывает 400 чанков по рядам.
+- Обе реализации определяют биомы в области 3×3 чанка, заполняют рельеф, применяют правила поверхности и вырезают пещеры. В Rust генератор используется повторно. Java-оракул создаёт генератор для каждого чанка и вызывает оригинальные классы сервера.
+- Запуск процесса, загрузка реестров и вывод в консоль исключены. В Java два прогревочных и пять измеряемых проходов выполняются в одной JVM. В Rust для каждого из пяти проходов запускается отдельный процесс. Отношение скоростей рассчитано по медианам времени на чанк до округления числа чанков в секунду.
+
+| Проход | 1 | 2 | 3 | 4 | 5 |
+|---|---:|---:|---:|---:|---:|
+| Rust (мс/чанк) | 5,03 | 5,00 | 5,21 | 5,36 | 5,17 |
+| Java (мс/чанк) | 7,94 | 7,87 | 7,81 | 7,83 | 7,85 |
+
+<details>
+<summary>Как повторить замеры в Windows</summary>
+
+Используйте [версию кода из теста](https://github.com/mochensky/chunker-worldgen/tree/f9296e3420257d7baabc72f998d79071e7bace0a). Добавьте Rust и JDK 25 в PATH. Сохраните код ниже в `TerrainBench.java` в корне репозитория. Он вызывает [Oracle.buildTerrain](../../tools/oracle/src/chunker/oracle/Oracle.java) с теми же координатами, что и [bench_terrain.rs](../../crates/chunker-worldgen/examples/bench_terrain.rs).
+
+```java
+package chunker.oracle;
+
+import net.minecraft.SharedConstants;
+import net.minecraft.server.Bootstrap;
+
+public final class TerrainBench {
+    static volatile Object sink;
+
+    public static void main(String[] args) throws Exception {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        var load = Oracle.class.getDeclaredMethod("loadRegistries");
+        load.setAccessible(true);
+        load.invoke(null);
+        for (int pass = -2; pass < 5; pass++) {
+            long start = System.nanoTime();
+            for (int i = 0; i < 400; i++) {
+                sink = Oracle.buildTerrain(12345L, "overworld", "minecraft:overworld",
+                    300 + i % 20, -200 + i / 20, "carvers", -64, 384);
+            }
+            double seconds = (System.nanoTime() - start) / 1e9;
+            System.out.printf(java.util.Locale.ROOT,
+                "pass %d: %.4f s, %.2f ms/chunk, %.1f chunks/s%n",
+                pass + 1, seconds, seconds * 2.5, 400 / seconds);
+        }
+        System.exit(0);
+    }
+}
 ```
+
+Выполните команды в PowerShell из корня репозитория. Если файлы ванильного сервера уже подготовлены, пропустите первую команду.
+
+```powershell
+cargo xtask vanilla
+cargo xtask oracle
+cargo build --locked --release --example bench_terrain
+$build = (Resolve-Path tools/oracle/build).Path
+$cp = ".;$build;" + (Get-Content "$build/classpath.txt" -Raw).Trim()
+javac -cp $cp -d target TerrainBench.java
+java -Xmx2g -cp "target;$cp" chunker.oracle.TerrainBench
+1..5 | ForEach-Object { & ./target/release/examples/bench_terrain.exe 400 }
+```
+
+</details>
 
 ## Разработка
 

@@ -365,18 +365,77 @@ A decorated chunk needs its neighbours: it is decorated together with the 8 chun
 
 ## Performance
 
-Measured on a Ryzen 9 9900X:
+On a Ryzen 9 9900X, the Rust terrain benchmark generated **1.52 times as many chunks per second** as the Java oracle. Both ran one generation thread over the same 400 Overworld chunks. The table shows medians across five runs.
 
-- terrain: about 5 ms per chunk on one thread, about 2100 chunks per second on 24 threads;
-- terrain with structures and features: about 1500 chunks per second on 24 threads.
+| Implementation | Median time per chunk | Chunks/s |
+|---|---:|---:|
+| chunker-worldgen 0.2.1 (Rust) | **5.17 ms** | **194** |
+| Minecraft 26.3 (Java oracle) | 7.85 ms | 127 |
 
-Throughput varies with the seed, selected dimension, data packs, processor and storage.
+The Java oracle calls the vanilla server classes through reflection and builds temporary neighbor chunks. These numbers include that overhead and exclude structures, decoration, lighting and disk writes. Full server and Chunky throughput can differ.
 
-Single-thread benchmark with a breakdown by generation phase:
+**Test setup**
 
-```bash
-cargo run --release --example bench_terrain -- 500
+- Windows x86-64, AMD Ryzen 9 9900X, Rust 1.99.0 (release profile), Temurin 25.0.3 with a 2 GB maximum heap.
+- Minecraft 26.3, Overworld, seed `12345`, chunk coordinates X from `300` to `319` and Z from `-200` to `-181`. Each pass visits all 400 chunks in row order.
+- Both paths resolve biomes for a 3×3 neighborhood, fill terrain, apply surface rules and carve caves. The Rust benchmark reuses the terrain generator. The Java oracle constructs a generator per chunk and uses the original server classes.
+- The timer excludes startup, registry loading and console output. Java runs two warm-up passes before five timed passes in the same JVM. Rust runs five separate release processes. The ratio uses median time per chunk before rounding throughput.
+
+| Run | 1 | 2 | 3 | 4 | 5 |
+|---|---:|---:|---:|---:|---:|
+| Rust (ms/chunk) | 5.03 | 5.00 | 5.21 | 5.36 | 5.17 |
+| Java (ms/chunk) | 7.94 | 7.87 | 7.81 | 7.83 | 7.85 |
+
+<details>
+<summary>Reproduce the benchmark on Windows</summary>
+
+Use [the measured revision](https://github.com/mochensky/chunker-worldgen/tree/f9296e3420257d7baabc72f998d79071e7bace0a) with Rust and JDK 25 on your PATH. Save the following file as `TerrainBench.java` in the repository root. It calls [Oracle.buildTerrain](../../tools/oracle/src/chunker/oracle/Oracle.java) with the same coordinates as [bench_terrain.rs](../../crates/chunker-worldgen/examples/bench_terrain.rs).
+
+```java
+package chunker.oracle;
+
+import net.minecraft.SharedConstants;
+import net.minecraft.server.Bootstrap;
+
+public final class TerrainBench {
+    static volatile Object sink;
+
+    public static void main(String[] args) throws Exception {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        var load = Oracle.class.getDeclaredMethod("loadRegistries");
+        load.setAccessible(true);
+        load.invoke(null);
+        for (int pass = -2; pass < 5; pass++) {
+            long start = System.nanoTime();
+            for (int i = 0; i < 400; i++) {
+                sink = Oracle.buildTerrain(12345L, "overworld", "minecraft:overworld",
+                    300 + i % 20, -200 + i / 20, "carvers", -64, 384);
+            }
+            double seconds = (System.nanoTime() - start) / 1e9;
+            System.out.printf(java.util.Locale.ROOT,
+                "pass %d: %.4f s, %.2f ms/chunk, %.1f chunks/s%n",
+                pass + 1, seconds, seconds * 2.5, 400 / seconds);
+        }
+        System.exit(0);
+    }
+}
 ```
+
+Run these commands in PowerShell from the repository root. If the vanilla files are already available, skip the first command.
+
+```powershell
+cargo xtask vanilla
+cargo xtask oracle
+cargo build --locked --release --example bench_terrain
+$build = (Resolve-Path tools/oracle/build).Path
+$cp = ".;$build;" + (Get-Content "$build/classpath.txt" -Raw).Trim()
+javac -cp $cp -d target TerrainBench.java
+java -Xmx2g -cp "target;$cp" chunker.oracle.TerrainBench
+1..5 | ForEach-Object { & ./target/release/examples/bench_terrain.exe 400 }
+```
+
+</details>
 
 ## Development
 
