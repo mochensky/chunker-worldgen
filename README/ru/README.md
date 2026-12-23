@@ -72,15 +72,15 @@
 
 ```toml
 [dependencies]
-chunker-worldgen = "0.3.1"
+chunker-worldgen = "0.3.2"
 ```
 
 Добавьте в тот же раздел `[dependencies]` крейты, которые импортируете напрямую. Низкоуровневый пример также использует `serde_json`.
 
 ```toml
-chunker-data = "0.3.1"
-chunker-anvil = "0.3.1"
-chunker-nbt = "0.3.1"
+chunker-data = "0.3.2"
+chunker-anvil = "0.3.2"
+chunker-nbt = "0.3.2"
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 ```
 

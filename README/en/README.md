@@ -72,15 +72,15 @@ One library supports them all: the version is an ordinary value, so a program ca
 
 ```toml
 [dependencies]
-chunker-worldgen = "0.3.1"
+chunker-worldgen = "0.3.2"
 ```
 
 Add any crates you import directly to the same `[dependencies]` section. The lower-level example also uses `serde_json`.
 
 ```toml
-chunker-data = "0.3.1"
-chunker-anvil = "0.3.1"
-chunker-nbt = "0.3.1"
+chunker-data = "0.3.2"
+chunker-anvil = "0.3.2"
+chunker-nbt = "0.3.2"
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 ```
 

@@ -15,7 +15,7 @@ Supports **Minecraft Java Edition 26.3, 26.4 and 26.4.1**.
 
 ```toml
 [dependencies]
-chunker-data = "0.3.1"
+chunker-data = "0.3.2"
 ```
 
 The block tables are embedded in the crate. Generation also needs the vanilla data pack from the server JAR.
