@@ -2,16 +2,16 @@
 //! chunk and writes the chunks to an Anvil region file.
 //!
 //! ```text
-//! cargo run --release --example terrain -- [seed] [chunk x] [chunk z] [output dir]
+//! cargo run --release --example terrain -- [seed] [chunk x] [chunk z] [output dir] [version]
 //! ```
 //!
-//! The vanilla server jar is looked up in `vanilla/26.3/` and downloaded from Mojang into
+//! The vanilla server jar is looked up in `vanilla/<version>/` and downloaded from Mojang into
 //! `target/server-jars/` when it is missing.
 
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chunker_anvil::{Compression, Region, RegionPos};
 use chunker_data::blocks::BlockRegistry;
 use chunker_data::{DataPacks, Identifier, McVersion, vanilla};
@@ -33,7 +33,10 @@ fn main() -> Result<()> {
     let out_dir = args.next().unwrap_or_else(|| "target/terrain-example".into());
 
     // 1. Vanilla data: the worldgen JSON of the official server jar.
-    let version = McVersion::V26_3;
+    let version = match args.next() {
+        Some(v) => McVersion::parse(&v).with_context(|| format!("unsupported version {v}"))?,
+        None => McVersion::LATEST,
+    };
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let jar = vanilla::locate(
         version,
@@ -53,7 +56,7 @@ fn main() -> Result<()> {
     let biomes = BiomeRegistry::load(&registries.packs)?;
     let env = BlockEnv::load(&registries)?;
     let settings = registries.noise_settings(&Identifier::vanilla("overworld"))?;
-    let random_state = Arc::new(RandomState::new(registries.clone(), seed, false));
+    let random_state = Arc::new(RandomState::new(registries.clone(), seed, &settings));
     let source = Arc::new(BiomeSource::parse(
         &registries,
         &biomes,
@@ -84,7 +87,7 @@ fn main() -> Result<()> {
                 beardifier: None,
             };
             let mut chunk = ProtoChunk::new(env.clone(), cx, cz, MIN_Y, HEIGHT);
-            chunk.fill_biomes(&resolvers[4]);
+            generator.fill_biomes(&mut chunk, &neighbors);
             chunk.status = ChunkStatus::Biomes;
             generator.build_terrain(&mut chunk, &neighbors);
             chunk.status = ChunkStatus::Terrain;

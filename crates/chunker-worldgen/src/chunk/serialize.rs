@@ -1,5 +1,6 @@
-//! `SerializableChunkData.write()` for proto chunks (26.3 layout).
+//! `SerializableChunkData.write()` for proto chunks (the layouts of 26.3 and 26.4).
 
+use chunker_data::McVersion;
 use chunker_data::blocks::{BlockRegistry, BlockState};
 use chunker_nbt::{Compound, List, Tag};
 
@@ -108,7 +109,6 @@ fn biome_bits(palette_size: usize) -> u32 {
     ceillog2(palette_size)
 }
 
-/// Builds the chunk NBT exactly like vanilla's `SerializableChunkData.write()`.
 /// `SavedTick.codec` entries (`i`, `x`, `y`, `z`, `t`, `p`).
 fn ticks_list<T: Copy + Eq + std::hash::Hash>(ticks: &super::Ticks<T>, name: impl Fn(T) -> String) -> List {
     let mut list = List::with_capacity(ticks.len());
@@ -125,6 +125,16 @@ fn ticks_list<T: Copy + Eq + std::hash::Hash>(ticks: &super::Ticks<T>, name: imp
     list
 }
 
+/// The key of the chunk status: lower case since 26.4.
+pub fn status_key(version: McVersion) -> &'static str {
+    if version >= McVersion::V26_4 {
+        "status"
+    } else {
+        "Status"
+    }
+}
+
+/// Builds the chunk NBT exactly like vanilla's `SerializableChunkData.write()`.
 pub fn write_chunk(
     chunk: &ProtoChunk,
     biomes: &BiomeRegistry,
@@ -139,7 +149,7 @@ pub fn write_chunk(
     tag.insert("zPos", chunk.z);
     tag.insert("LastUpdate", game_time);
     tag.insert("InhabitedTime", 0i64);
-    tag.insert("Status", chunk.status.id());
+    tag.insert(status_key(reg.version), chunk.status.id());
 
     let mut sections = List::with_capacity(chunk.sections.len());
     for (i, section) in chunk.sections.iter().enumerate() {
@@ -158,10 +168,17 @@ pub fn write_chunk(
         );
         s.insert(
             "biomes",
-            paletted(&section.biomes, biome_bits, |b| {
+            paletted(&chunk.biomes.container(i), biome_bits, |b| {
                 Tag::String(biomes.name(b).to_string())
             }),
         );
+        if let Some(noise) = &chunk.noise_biomes {
+            let values = &noise.biomes[i * 64..(i + 1) * 64];
+            s.insert(
+                "noise_biomes",
+                paletted(values, biome_bits, |b| Tag::String(biomes.name(b).to_string())),
+            );
+        }
         s.insert("Y", (chunk.min_section_y() + i as i32) as i8);
         sections.push(s);
     }
@@ -197,14 +214,7 @@ pub fn write_chunk(
 
     let mut heightmaps = Compound::new();
     let bits = ceillog2(chunk.height as usize + 1);
-    // `ChunkStatus.heightmapsAfter()`: the worldgen pair before `features`, the final four after.
-    let after_features = chunk.status >= super::ChunkStatus::Features;
     for kind in HeightmapKind::ALL {
-        let wanted =
-            matches!(kind, HeightmapKind::OceanFloorWg | HeightmapKind::WorldSurfaceWg) != after_features;
-        if !wanted {
-            continue;
-        }
         if let Some(raw) = chunk.heightmaps.raw(kind) {
             let values: Vec<u32> = raw.iter().map(|&v| v as u32).collect();
             heightmaps.insert(kind.key(), pack_bits(&values, bits));

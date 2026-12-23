@@ -37,7 +37,6 @@ import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeGenerationSettings;
-import net.minecraft.world.level.biome.BiomeResolver;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.biome.FeatureSorter;
 import net.minecraft.world.level.block.Block;
@@ -124,26 +123,56 @@ final class Features {
             return this.randomState;
         }
 
+        /** An engine without layers: the chunks have no light yet. */
+        @Override
+        public net.minecraft.server.level.ThreadedLevelLightEngine getLightEngine() {
+            var engine = allocate(net.minecraft.server.level.ThreadedLevelLightEngine.class);
+            try {
+                setField(engine, LevelLightEngine.class, "levelHeightAccessor", lastRegion);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+            return engine;
+        }
+
         @Override
         public ChunkGenerator getGenerator() {
             return this.generator;
         }
     }
 
-    static final class FakeLevel extends ServerLevel {
+    /** What saving structures asks of the server. */
+    static final class FakeServer extends DedicatedServer {
+        RegistryAccess access;
+
+        private FakeServer() throws Exception {
+            super(null, null, null, null, null, null, null, null, null, null);
+        }
+
+        @Override
+        public RegistryAccess.Frozen registryAccess() {
+            return this.access.freeze();
+        }
+
+        @Override
+        public net.minecraft.server.packs.resources.ResourceManager getResourceManager() {
+            return null;
+        }
+    }
+
+    static final class FakeLevel extends Compat.Level {
         long seed;
         RegistryAccess access;
         DimensionType dimensionType;
         FakeChunkSource source;
         LevelLightEngine light;
-        BiomeResolver uncached;
         MinecraftServer server;
         int seaLevel;
         int minY;
         int height;
 
         private FakeLevel() {
-            super(null, null, null, null, null, null, false, 0L, null, false);
+            super();
         }
 
         @Override
@@ -162,13 +191,13 @@ final class Features {
         }
 
         @Override
-        public DimensionType dimensionType() {
-            return this.dimensionType;
+        public net.minecraft.world.level.chunk.PalettedContainerFactory palettedContainerFactory() {
+            return net.minecraft.world.level.chunk.PalettedContainerFactory.create(this.access);
         }
 
         @Override
-        public BiomeResolver uncachedBiomeResolver() {
-            return this.uncached;
+        public DimensionType dimensionType() {
+            return this.dimensionType;
         }
 
         @Override
@@ -293,8 +322,8 @@ final class Features {
 
     /**
      * Canonical NBT of an entity after a vanilla load and save (so both sides get the same defaults), without
-     * UUIDs, with attributes and modifiers sorted by id. Values zombies draw from their own unseeded random
-     * (`Zombie.handleAttributes`) are masked: vanilla itself never reproduces them.
+     * UUIDs, with attributes and modifiers sorted by id. Values entities draw from their own unseeded random
+     * (`Zombie.handleAttributes`, egg times of chickens) are masked: vanilla itself never reproduces them.
      */
     static String normalizeEntity(net.minecraft.nbt.CompoundTag tag) {
         var level = lastRegion;
@@ -321,6 +350,10 @@ final class Features {
         if (zombie) {
             tag.remove("Health");
             tag.remove("CanBreakDoors");
+        }
+        if (id.equals("minecraft:chicken")) {
+            // Drawn in the constructor from the unseeded random, and again on load when it is missing.
+            tag.remove("EggLayTime");
         }
         if (id.equals("minecraft:shulker")) {
             // Never snapped: the yaw comes from the unseeded random of the LivingEntity constructor.
@@ -434,6 +467,37 @@ final class Features {
         return sb.toString();
     }
 
+    /**
+     * `chunknbt <args of features...> <chunk index 0..8>`: the chunk as `SerializableChunkData` saves it, one
+     * `key=value` per top level key and section. Entities (random UUIDs) and structures have comparisons of their own.
+     */
+    static String chunkNbt(String[] a) throws Exception {
+        Result r = generate(Arrays.copyOf(a, 11));
+        int index = Integer.parseInt(a[11]);
+        ProtoChunk chunk = r.chunks.get(index);
+        chunk.setPersistedStatus(index == 4 ? ChunkStatus.FEATURES : ChunkStatus.TERRAIN);
+        Compat.afterFeatures(r.chunks.get(4));
+        var tag = Compat.saveChunk(lastRegion.getLevel(), chunk);
+        tag.remove("entities");
+        tag.remove("structures");
+        // A HashMap decides their order.
+        var entities = new ArrayList<net.minecraft.nbt.Tag>(tag.getListOrEmpty("block_entities"));
+        entities.sort(java.util.Comparator.comparing(Structures::canonical));
+        var sorted = new net.minecraft.nbt.ListTag();
+        sorted.addAll(entities);
+        tag.put("block_entities", sorted);
+        List<String> out = new ArrayList<>();
+        var sections = tag.getListOrEmpty("sections");
+        for (int i = 0; i < sections.size(); i++) {
+            out.add("section" + i + "=" + Structures.canonical(sections.get(i)));
+        }
+        tag.remove("sections");
+        for (String key : new java.util.TreeSet<>(tag.keySet())) {
+            out.add(key + "=" + Structures.canonical(tag.get(key)));
+        }
+        return String.join(" ;; ", out);
+    }
+
     /** `featuresection <same args...> <chunk index 0..8> <section index>`: the 4096 state ids of one section. */
     static String section(String[] a) throws Exception {
         Result r = generate(Arrays.copyOf(a, 11));
@@ -513,18 +577,20 @@ final class Features {
         var heightAccessor = LevelHeightAccessor.create(minY, height);
         var containers = PalettedContainerFactory.create(world);
 
+        ChunkStep step = ChunkPyramid.GENERATION_PYRAMID.getStepTo(ChunkStatus.FEATURES);
+        int radius = step.getAccumulatedRadiusOf(ChunkStatus.EMPTY);
         // Structure-start chunks out to 8 (references need them), terrain chunks for the 3x3.
         Map<Long, ProtoChunk> chunks = new HashMap<>();
-        for (int x = cx - 9; x <= cx + 9; x++) {
-            for (int z = cz - 9; z <= cz + 9; z++) {
+        for (int x = cx - radius; x <= cx + radius; x++) {
+            for (int z = cz - radius; z <= cz + radius; z++) {
                 int d = Math.max(Math.abs(x - cx), Math.abs(z - cz));
                 ProtoChunk chunk;
                 if (d <= 1) {
-                    chunk = Oracle.buildTerrain(seed, sourceName, settingsId, x, z, "carvers", minY, height, structures ? dimension : null);
+                    chunk = Compat.buildTerrain(seed, sourceName, settingsId, x, z, "carvers", minY, height, structures ? dimension : null);
                 } else {
                     chunk = new ProtoChunk(new ChunkPos(x, z), UpgradeData.EMPTY, heightAccessor, containers, null);
                 }
-                if (structures) {
+                if (structures && d <= 9) {
                     chunk.setAllStarts(Structures.startsFor(full, resources, seed, source, ns, rs, dimension, x, z, minY, height));
                 }
                 chunks.put(ChunkPos.pack(x, z), chunk);
@@ -540,7 +606,7 @@ final class Features {
                         for (int sz = z - 8; sz <= z + 8; sz++) {
                             long key2 = ChunkPos.pack(sx, sz);
                             for (StructureStart start : chunks.get(key2).getAllStarts().values()) {
-                                if (start.isValid() && start.getBoundingBox().intersects(bx, bz, bx + 15, bz + 15)) {
+                                if (Compat.isValid(start) && start.getBoundingBox().intersects(bx, bz, bx + 15, bz + 15)) {
                                     target.addReferenceForStructure(start.getStructure(), key2);
                                 }
                             }
@@ -572,11 +638,12 @@ final class Features {
         level.minY = minY;
         level.height = height;
         level.seaLevel = ns.seaLevel();
-        level.uncached = source.createUncachedResolver(rs);
+        level.useUncachedBiomes(source, rs, seed);
         level.source = allocate(FakeChunkSource.class);
         level.source.randomState = rs;
         level.source.generator = generator;
-        DedicatedServer server = allocate(DedicatedServer.class);
+        FakeServer server = allocate(FakeServer.class);
+        server.access = full;
         setField(server, MinecraftServer.class, "structureTemplateManager", Structures.templateManager(world, resources));
         level.server = server;
         level.light = new LevelLightEngine(new LightChunkGetter() {
@@ -591,8 +658,6 @@ final class Features {
             }
         }, true, level.dimensionType.hasSkyLight());
 
-        ChunkStep step = ChunkPyramid.GENERATION_PYRAMID.getStepTo(ChunkStatus.FEATURES);
-        int radius = step.getAccumulatedRadiusOf(ChunkStatus.EMPTY);
         StaticCache2D<GenerationChunkHolder> holders = StaticCache2D.create(cx, cz, radius, (x, z) -> {
             try {
                 ProtoChunk chunk = chunks.get(ChunkPos.pack(x, z));

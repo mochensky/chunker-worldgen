@@ -2,7 +2,8 @@
 //! chunks of the region compared: blocks, heightmaps, post-processing, block entities, ticks).
 //!
 //! `CHUNKER_FEATURES` = comma separated placed feature ids to restrict the comparison (default: all
-//! fully ported features), `CHUNKER_FEATURE_CHUNKS` = `x,z;x,z` chunk list. Spawned mobs see
+//! fully ported features), `CHUNKER_FEATURE_CHUNKS` = `x,z;x,z` chunk list,
+//! `CHUNKER_DIM` = overworld | nether | end, `CHUNKER_VERSION` = the version of the ignored tests. Spawned mobs see
 //! `CHUNKER_DIFFICULTY` (default `normal`), `CHUNKER_CLOCK` and `CHUNKER_GAME_TIME` (default 0);
 //! `CHUNKER_ENTITY_LOG=<file>` appends vanilla's entities of every compared chunk.
 
@@ -10,7 +11,7 @@ mod common;
 
 use std::sync::Arc;
 
-use chunker_data::Identifier;
+use chunker_data::{Identifier, McVersion};
 use chunker_worldgen::biome::{BiomeRegistry, BiomeSource};
 use chunker_worldgen::chunk::{BlockEnv, ChunkStatus, ProtoChunk};
 use chunker_worldgen::entity::Difficulty;
@@ -21,7 +22,7 @@ use chunker_worldgen::structure::StructureGenerator;
 use chunker_worldgen::structure::cache::{StartCache, beardifier};
 use chunker_worldgen::structure::registry::StructureRegistry;
 use chunker_worldgen::terrain::{NeighborBiomes, TerrainGenerator};
-use common::{Oracle, describe_chunk, vanilla_registries};
+use common::{Oracle, describe_chunk, per_version, vanilla_registries};
 use serde_json::json;
 
 const SEED: i64 = 12345;
@@ -72,6 +73,14 @@ fn dim() -> Dim {
     }
 }
 
+/// The version of the ignored tests: `CHUNKER_VERSION`, the latest one by default.
+fn manual_version() -> McVersion {
+    match std::env::var("CHUNKER_VERSION") {
+        Ok(v) => McVersion::parse(&v).expect("CHUNKER_VERSION"),
+        Err(_) => McVersion::V26_4,
+    }
+}
+
 struct Setup {
     dim: Dim,
     reg: Arc<WorldgenRegistries>,
@@ -85,15 +94,15 @@ struct Setup {
     structs: Option<String>,
 }
 
-fn setup() -> Option<Setup> {
-    let reg = vanilla_registries()?;
+fn setup(version: McVersion) -> Option<Setup> {
+    let reg = vanilla_registries(version)?;
     let biomes = BiomeRegistry::load(&reg.packs).unwrap();
     let env = BlockEnv::load(&reg).unwrap();
     let dim = dim();
     let settings = reg
         .noise_settings(&Identifier::parse(dim.settings).unwrap())
         .unwrap();
-    let state = Arc::new(RandomState::new(reg.clone(), SEED, settings.legacy_random_source));
+    let state = Arc::new(RandomState::new(reg.clone(), SEED, &settings));
     let source = Arc::new(BiomeSource::parse(&reg, &biomes, &dim.source_json).unwrap());
     let terrain = TerrainGenerator::new(&reg, biomes.clone(), settings, state, source, env.clone()).unwrap();
     let registry =
@@ -140,7 +149,7 @@ fn setup() -> Option<Setup> {
 
 /// An oracle with the spawn settings of `s`.
 fn start_oracle(s: &Setup) -> Option<Oracle> {
-    let mut oracle = Oracle::start()?;
+    let mut oracle = Oracle::start(s.reg.version())?;
     let sp = &s.features.spawn;
     let name = match sp.difficulty {
         Difficulty::Peaceful => "peaceful",
@@ -179,7 +188,7 @@ fn terrain_chunk(s: &Setup, x: i32, z: i32) -> ProtoChunk {
         beardifier: beard,
     };
     let mut chunk = ProtoChunk::new(s.env.clone(), x, z, s.dim.min_y, s.dim.height);
-    chunk.fill_biomes(&resolvers[4]);
+    s.terrain.fill_biomes(&mut chunk, &neighbors);
     chunk.status = ChunkStatus::Biomes;
     s.terrain.build_terrain(&mut chunk, &neighbors);
     chunk.status = ChunkStatus::Terrain;
@@ -464,9 +473,9 @@ fn ported(s: &Setup) -> Vec<String> {
     out
 }
 
-#[test]
-fn feature_order_matches_vanilla() {
-    let Some(s) = setup() else { return };
+per_version! {
+    fn feature_order_matches_vanilla(version) {
+    let Some(s) = setup(version) else { return };
     let Some(mut oracle) = start_oracle(&s) else {
         return;
     };
@@ -493,11 +502,12 @@ fn feature_order_matches_vanilla() {
         .collect();
     assert_eq!(ours, theirs);
     let _ = (&s.biomes, &s.reg);
+    }
 }
 
-#[test]
-fn chunk_features_match_vanilla() {
-    let Some(s) = setup() else { return };
+per_version! {
+    fn chunk_features_match_vanilla(version) {
+    let Some(s) = setup(version) else { return };
     let Some(mut oracle) = start_oracle(&s) else {
         return;
     };
@@ -551,12 +561,344 @@ fn chunk_features_match_vanilla() {
         failures.len(),
         failures.join("\n")
     );
+    }
+}
+
+per_version! {
+    /// `updateShape` of every block: trees and templates run it on whatever stands next to them.
+    fn block_updates_match_vanilla(version) {
+        use chunker_worldgen::structure::geom::{BlockPos, Direction};
+        const MAX_STATES: usize = 12;
+        const NEIGHBOURS: [&str; 10] = [
+            "air", "stone", "water", "lava", "oak_leaves", "oak_log", "oak_fence", "oak_fence_gate", "snow_block", "self",
+        ];
+        let Some(s) = setup(version) else { return };
+        let Some(mut oracle) = start_oracle(&s) else { return };
+        let pos = BlockPos::new(8, s.dim.min_y + 200, 8);
+        let blocks = &s.reg.blocks;
+        // The region the oracle works in.
+        let mut queries = vec![query(&s, 0, 0, "none")];
+        queries.extend(blocks.blocks().iter().map(|b| {
+            format!("updateshape {} {} {} {MAX_STATES} {} {}", pos.x, pos.y, pos.z, b.name, NEIGHBOURS.join(" "))
+        }));
+        let answers = oracle.query_batch(&queries);
+        let mut chunks: Vec<ProtoChunk> = (0..9).map(|i| terrain_chunk(&s, i % 3 - 1, i / 3 - 1)).collect();
+        let refs: Vec<&mut ProtoChunk> = chunks.iter_mut().collect();
+        let mut region = Region::new(&s.features, 0, 0, refs, [true; 9]);
+        let air = chunker_data::blocks::BlockState::AIR;
+        let grass = blocks.vanilla_default("grass_block");
+        let mut failures: std::collections::BTreeMap<String, (usize, String)> = Default::default();
+        for (block, answer) in blocks.blocks().iter().zip(&answers[1..]) {
+            let mut theirs = answer.strip_prefix("ok ").unwrap_or_else(|| panic!("{}: {answer}", block.name)).split(' ');
+            let total = block.state_count as usize;
+            let count = total.min(MAX_STATES);
+            for i in 0..count {
+                let state = chunker_data::blocks::BlockState(block.first_state + (i * total / count) as u16);
+                for around in [air, grass] {
+                    for d in Direction::ALL {
+                        for name in NEIGHBOURS {
+                            let neighbour = if name == "self" { block.default_state } else { blocks.vanilla_default(name) };
+                            for side in Direction::ALL {
+                                region.set_section_raw(pos.relative(side, 1), if side == d { neighbour } else { around });
+                            }
+                            region.set_section_raw(pos, state);
+                            region.center().block_ticks = Default::default();
+                            region.center().fluid_ticks = Default::default();
+                            let updated = chunker_worldgen::feature::behaviour::update_shape(
+                                &mut region, state, pos, d, neighbour,
+                            );
+                            let own = blocks.block_of(state);
+                            let own_chunk = &*region.center();
+                            let ticks: String = own_chunk.block_ticks.list.iter().map(|t| if t.0 == own { 'b' } else { 'o' })
+                                .chain(own_chunk.fluid_ticks.list.iter().map(|t| if t.0.is_water() { 'w' } else { 'l' }))
+                                .collect();
+                            // Vanilla schedules through a list that keeps duplicates here; chunks do not.
+                            let theirs = theirs.next().unwrap();
+                            let digits = theirs.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+                            let mut kinds: Vec<char> = theirs[digits.len()..].chars().collect();
+                            kinds.sort();
+                            kinds.dedup();
+                            let theirs = format!("{digits}{}", kinds.into_iter().collect::<String>());
+                            let ours = format!("{}{ticks}", updated.0);
+                            if ours != theirs && theirs != "x" {
+                                let f = failures.entry(block.name.to_string()).or_insert_with(|| {
+                                    let show = |t: &str| {
+                                        let id = t.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+                                        let name = id.parse().map(|id| blocks.describe(chunker_data::blocks::BlockState(id)));
+                                        format!("{} {}", name.unwrap_or_default(), &t[id.len()..])
+                                    };
+                                    let text = format!(
+                                        "{} {} {name} around {}: ours {} vanilla {}",
+                                        blocks.describe(state), d.name(), blocks.describe(around), show(&ours), show(&theirs),
+                                    );
+                                    (0, text)
+                                });
+                                f.0 += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let list: Vec<String> = failures.values().map(|(n, t)| format!("{n} x {t}")).collect();
+        assert!(list.is_empty(), "{} blocks differ:\n{}", list.len(), list.join("\n"));
+    }
+}
+
+per_version! {
+    /// `updateShape` in random surroundings: what two neighbours or a block's own states do together.
+    fn random_block_updates_match_vanilla(version) {
+        use chunker_data::blocks::BlockState;
+        use chunker_worldgen::random::{AnyRandom, LegacyRandom, RandomSource};
+        use chunker_worldgen::structure::geom::{BlockPos, Direction};
+        // More rounds for a thorough run.
+        let rounds: usize = std::env::var("CHUNKER_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(400);
+        /// Blocks that others look for.
+        const LISTED: [&str; 40] = [
+            "stone", "water", "lava", "oak_leaves", "oak_log", "oak_fence", "oak_fence_gate", "cobblestone_wall",
+            "iron_bars", "glass_pane", "oak_stairs", "oak_slab", "oak_trapdoor", "hopper", "redstone_wire", "repeater",
+            "comparator", "observer", "redstone_block", "lever", "piston", "sticky_piston", "tripwire_hook", "soul_sand",
+            "magma_block", "farmland", "grass_block", "sand", "snow", "hay_block", "fire", "skeleton_skull", "honey_block",
+            "end_stone", "obsidian", "clay", "pumpkin", "big_dripleaf", "chest", "bubble_column",
+        ];
+        let Some(s) = setup(version) else { return };
+        let Some(mut oracle) = start_oracle(&s) else { return };
+        let origin = BlockPos::new(1, s.dim.min_y + 200, 1);
+        let blocks = &s.reg.blocks;
+        let mut queries = vec![query(&s, 0, 0, "none")];
+        queries.extend(blocks.blocks().iter().map(|b| {
+            format!("updaterandom {} {} {} {rounds} {} {}", origin.x, origin.y, origin.z, b.name, LISTED.join(" "))
+        }));
+        let answers = oracle.query_batch(&queries);
+        let listed = LISTED.map(|n| blocks.block(blocks.block_of(blocks.vanilla_default(n))));
+        let mut chunks: Vec<ProtoChunk> = (0..9).map(|i| terrain_chunk(&s, i % 3 - 1, i / 3 - 1)).collect();
+        let refs: Vec<&mut ProtoChunk> = chunks.iter_mut().collect();
+        let mut region = Region::new(&s.features, 0, 0, refs, [true; 9]);
+        let mut failures: std::collections::BTreeMap<String, (usize, String)> = Default::default();
+        let (mut changed, mut skipped) = (0, 0);
+        for (block, answer) in blocks.blocks().iter().zip(&answers[1..]) {
+            let theirs = answer.strip_prefix("ok ").unwrap_or_else(|| panic!("{}: {answer}", block.name));
+            let mut seed = block.first_state as i32;
+            let mut next = |bound: usize| {
+                seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+                (seed as u32 >> 16) as usize % bound
+            };
+            for (round, theirs) in theirs.split(' ').enumerate() {
+                let pos = BlockPos::new(origin.x + next(14) as i32, origin.y, origin.z + next(14) as i32);
+                let state = BlockState(block.first_state + next(block.state_count as usize) as u16);
+                let direction = Direction::ALL[next(6)];
+                for i in 0..27 {
+                    let cell = match next(5) {
+                        0 | 1 => BlockState::AIR,
+                        2 => BlockState(block.first_state + next(block.state_count as usize) as u16),
+                        3 => {
+                            let b = listed[next(LISTED.len())];
+                            BlockState(b.first_state + next(b.state_count as usize) as u16)
+                        }
+                        _ => BlockState(next(blocks.state_count()) as u16),
+                    };
+                    let p = BlockPos::new(pos.x + i % 3 - 1, pos.y + i / 9 - 1, pos.z + i / 3 % 3 - 1);
+                    region.set_section_raw(p, if i == 13 { state } else { cell });
+                }
+                let clear = |region: &mut Region| {
+                    for i in 0..27 {
+                        let p = BlockPos::new(pos.x + i % 3 - 1, pos.y + i / 9 - 1, pos.z + i / 3 % 3 - 1);
+                        region.set_section_raw(p, BlockState::AIR);
+                    }
+                };
+                if theirs == "x" {
+                    clear(&mut region);
+                    skipped += 1;
+                    continue;
+                }
+                region.center().block_ticks = Default::default();
+                region.center().fluid_ticks = Default::default();
+                region.random = AnyRandom::Legacy(LegacyRandom::new(round as i64));
+                let neighbour = region.get(pos.relative(direction, 1));
+                let survives = chunker_worldgen::feature::behaviour::can_survive(&region, state, pos);
+                let updated = chunker_worldgen::feature::behaviour::update_shape(&mut region, state, pos, direction, neighbour);
+                let used = region.random.next_int() != LegacyRandom::new(round as i64).next_int();
+                let own = blocks.block_of(state);
+                let own_chunk = &*region.center();
+                let mut ticks: Vec<char> = own_chunk.block_ticks.list.iter().map(|t| if t.0 == own { 'b' } else { 'o' })
+                    .chain(own_chunk.fluid_ticks.list.iter().map(|t| if t.0.is_water() { 'w' } else { 'l' }))
+                    .chain(used.then_some('r'))
+                    .chain(survives.then_some('s'))
+                    .collect();
+                ticks.sort();
+                let digits = theirs.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+                let mut kinds: Vec<char> = theirs[digits.len()..].chars().collect();
+                kinds.sort();
+                kinds.dedup();
+                changed += (digits != state.0.to_string()) as usize;
+                if (updated.0.to_string().as_str(), &ticks) != (digits, &kinds) {
+                    let f = failures.entry(block.name.to_string()).or_insert_with(|| {
+                        let around: Vec<String> = Direction::ALL.iter()
+                            .map(|d| format!("{}={}", d.name(), blocks.describe(region.get(pos.relative(*d, 1)))))
+                            .collect();
+                        (0, format!(
+                            "{} from {} in {}: ours {} {ticks:?} vanilla {} {kinds:?}", blocks.describe(state), direction.name(),
+                            around.join(" "), blocks.describe(updated), blocks.describe(BlockState(digits.parse().unwrap())),
+                        ))
+                    });
+                    f.0 += 1;
+                }
+                clear(&mut region);
+            }
+        }
+        println!("{changed} updates changed the block, vanilla refused {skipped}");
+        assert!(changed > 100 * rounds, "only {changed} updates changed the block");
+        let list: Vec<String> = failures.values().map(|(n, t)| format!("{n} x {t}")).collect();
+        assert!(list.is_empty(), "{} blocks differ:\n{}", list.len(), list.join("\n"));
+    }
+}
+
+per_version! {
+    /// The saved form of a decorated chunk and of a neighbour that is still at `terrain`.
+    fn chunk_nbt_matches_vanilla(version) {
+        use chunker_nbt::{Tag, canonical};
+        let Some(s) = setup(version) else { return };
+        let Some(mut oracle) = start_oracle(&s) else { return };
+        // Lists of mixed types are only wrapped in the file: `{"":"minecraft:air"}`.
+        let unwrapped = |text: &str| {
+            let mut out = String::new();
+            let mut parts = text.split("{\"\":");
+            out.push_str(parts.next().unwrap());
+            for part in parts {
+                out.push_str(&part.replacen('}', "", 1));
+            }
+            out
+        };
+        let mut failures = Vec::new();
+        for p in BIOME_CHUNKS.split(';').step_by(6) {
+            let (x, z) = p.split_once(',').unwrap();
+            let (cx, cz) = (x.parse().unwrap(), z.parse().unwrap());
+            let mut chunks = run_region(&s, cx, cz, &|region| decorate_full(&s, region, None));
+            chunks[4].status = ChunkStatus::Features;
+            chunks[4].noise_biomes = None;
+            for index in [4, 5] {
+                let q = format!("chunknbt{} {index}", query(&s, cx, cz, "vanilla").strip_prefix("features").unwrap());
+                let answer = oracle.query_batch(&[q]).remove(0);
+                let theirs: Vec<&str> = answer.strip_prefix("ok ").unwrap_or_else(|| panic!("{answer}")).split(" ;; ").collect();
+                let mut tag = chunker_worldgen::chunk::serialize::write_chunk(
+                    &chunks[index], &s.biomes, version.data_version(), 0,
+                );
+                tag.remove("entities");
+                tag.remove("structures");
+                let Some(Tag::List(list)) = tag.get("block_entities") else { panic!("no block entities") };
+                let mut sorted: Vec<Tag> = list.iter().cloned().collect();
+                sorted.sort_by_key(canonical);
+                let mut list = chunker_nbt::List::new();
+                sorted.into_iter().for_each(|t| list.push(t));
+                tag.insert("block_entities", list);
+                let Some(Tag::List(sections)) = tag.get("sections") else { panic!("no sections") };
+                let mut ours: Vec<String> =
+                    sections.iter().enumerate().map(|(i, t)| format!("section{i}={}", unwrapped(&canonical(t)))).collect();
+                let mut rest: Vec<String> = tag
+                    .iter()
+                    .filter(|(k, _)| *k != "sections")
+                    .map(|(k, v)| format!("{k}={}", canonical(v)))
+                    .collect();
+                rest.sort();
+                ours.append(&mut rest);
+                if ours.len() != theirs.len() {
+                    failures.push(format!("chunk {cx},{cz} #{index}: {} entries, vanilla {}", ours.len(), theirs.len()));
+                }
+                for (a, b) in ours.iter().zip(&theirs) {
+                    if a != b {
+                        let at = a.bytes().zip(b.bytes()).position(|(x, y)| x != y).unwrap_or(0);
+                        let cut = |t: &str| t.chars().skip(at.saturating_sub(60)).take(200).collect::<String>();
+                        let key = a.split('=').next().unwrap();
+                        failures.push(format!("chunk {cx},{cz} #{index} {key}:\n  ours    {}\n  vanilla {}", cut(a), cut(b)));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{} differences:\n{}", failures.len(), failures.join("\n"));
+    }
+}
+
+/// The ice caves of 26.4 lie under frozen oceans, where the chunks of `BIOME_CHUNKS` miss them.
+#[test]
+fn ice_caves_match_vanilla() {
+    let Some(s) = setup(McVersion::V26_4) else { return };
+    if s.dim.source != "overworld" {
+        return;
+    }
+    let Some(mut oracle) = start_oracle(&s) else {
+        return;
+    };
+    let ice_caves = s.biomes.require(&Identifier::vanilla("ice_caves")).unwrap();
+    // The nearest chunks (thin caves with crevasses) and those with the most of them (icicles).
+    let mut found: Vec<(usize, i32, i32)> = Vec::new();
+    for r in 0..1500 {
+        for (x, z) in [(r * 9, r * 4), (-r * 7, r * 5), (r * 3, -r * 8), (-r * 6, -r * 5)] {
+            let biomes = s.terrain.resolve_biomes(x, z, s.dim.min_y, s.dim.height);
+            let cells = biomes.biomes.iter().filter(|b| **b == ice_caves).count();
+            if cells > 60 {
+                found.push((cells, x, z));
+            }
+        }
+    }
+    let nearest: Vec<_> = found.iter().step_by(4).take(10).copied().collect();
+    found.sort_by_key(|f| std::cmp::Reverse(f.0));
+    let mut chunks: Vec<(i32, i32)> = Vec::new();
+    for (_, x, z) in nearest.into_iter().chain(found) {
+        if chunks.len() < 20
+            && chunks
+                .iter()
+                .all(|(ox, oz)| (ox - x).abs().max((oz - z).abs()) > 20)
+        {
+            chunks.push((x, z));
+        }
+    }
+    assert!(!chunks.is_empty(), "no ice caves found");
+    let allowed = ported(&s);
+    let mut failures = Vec::new();
+    // What the new features of the biome place: all of it has to occur in these chunks.
+    let mut placed: std::collections::BTreeMap<&str, usize> =
+        ["icicle", "ice_crystal", "brittle_ice", "snow", "packed_ice"]
+            .into_iter()
+            .map(|b| (b, 0))
+            .collect();
+    for (cx, cz) in chunks {
+        for chunk in run_region(&s, cx, cz, &|region| decorate_full(&s, region, None)) {
+            for (x, y, z) in (0..16 * 16 * 128).map(|i| (i & 15, (i >> 8) - 64, i >> 4 & 15)) {
+                let block = s
+                    .reg
+                    .blocks
+                    .block(s.reg.blocks.block_of(chunk.get_block(x, y, z)));
+                if let Some(n) = placed.get_mut(block.name.path()) {
+                    *n += 1;
+                }
+            }
+        }
+        failures.extend(compare_region(
+            &s,
+            &mut oracle,
+            cx,
+            cz,
+            &allowed.join(","),
+            &|region| decorate_full(&s, region, None),
+        ));
+    }
+    eprintln!("ice caves: {placed:?}");
+    assert!(
+        placed.values().all(|n| *n > 0),
+        "not every block occurs: {placed:?}"
+    );
+    assert!(
+        failures.is_empty(),
+        "{} chunks differ:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }
 
 #[test]
 #[ignore]
 fn list_unported_features() {
-    let Some(s) = setup() else { return };
+    let Some(s) = setup(manual_version()) else { return };
     fn walk(f: &chunker_worldgen::feature::kinds::Feature, out: &mut std::collections::BTreeSet<String>) {
         use chunker_worldgen::feature::kinds::Feature;
         match f {
@@ -600,7 +942,7 @@ fn list_unported_features() {
 #[test]
 #[ignore]
 fn find_biome_chunks() {
-    let Some(s) = setup() else { return };
+    let Some(s) = setup(manual_version()) else { return };
     let mut found: std::collections::BTreeMap<String, (i32, i32)> = Default::default();
     let mut step = 0;
     'outer: for r in 0..400i32 {
@@ -637,7 +979,7 @@ fn find_biome_chunks() {
 #[test]
 #[ignore]
 fn bisect_features() {
-    let Some(s) = setup() else { return };
+    let Some(s) = setup(manual_version()) else { return };
     let Some(mut oracle) = start_oracle(&s) else {
         return;
     };
@@ -682,7 +1024,7 @@ fn bisect_features() {
 #[test]
 #[ignore]
 fn single_feature() {
-    let Some(s) = setup() else { return };
+    let Some(s) = setup(manual_version()) else { return };
     let Some(mut oracle) = start_oracle(&s) else {
         return;
     };
@@ -725,7 +1067,7 @@ fn single_feature() {
 #[test]
 #[ignore]
 fn feature_hits() {
-    let Some(s) = setup() else { return };
+    let Some(s) = setup(manual_version()) else { return };
     let Some(mut oracle) = start_oracle(&s) else {
         return;
     };
@@ -792,7 +1134,7 @@ fn feature_hits() {
 #[test]
 #[ignore]
 fn structure_pieces_match_vanilla() {
-    let Some(s) = setup() else { return };
+    let Some(s) = setup(manual_version()) else { return };
     let Some(mut oracle) = start_oracle(&s) else {
         return;
     };
@@ -909,7 +1251,7 @@ fn structure_pieces_match_vanilla() {
 #[test]
 #[ignore]
 fn full_decoration_matches_vanilla() {
-    let Some(s) = setup() else { return };
+    let Some(s) = setup(manual_version()) else { return };
     let Some(mut oracle) = start_oracle(&s) else {
         return;
     };

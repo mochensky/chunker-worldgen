@@ -70,7 +70,7 @@ final class Structures {
             var state = ChunkGeneratorStructureState.createForNormal(rs, seed, ChunkPos.ZERO, source, world.lookupOrThrow(Registries.STRUCTURE_SET));
             state.ensureStructuresGenerated();
             var manager = new StructureManager(null, new WorldOptions(seed, true, false), null);
-            return new Context(generator, state, manager, templates, new StructurePieceSerializationContext(resources, world, templates));
+            return new Context(generator, state, manager, templates, Compat.pieceContext(resources, world, templates));
         });
     }
 
@@ -99,7 +99,7 @@ final class Structures {
         }
         var heightAccessor = LevelHeightAccessor.create(minY, height);
         var chunk = new ProtoChunk(new ChunkPos(cx, cz), UpgradeData.EMPTY, heightAccessor, PalettedContainerFactory.create(world), null);
-        ctx.generator.createStructures(world, ctx.state, ctx.manager, chunk, ctx.templates,
+        Compat.createStructures(ctx.generator, world, ctx.state, ctx.manager, chunk, ctx.templates,
             ResourceKey.create(Registries.DIMENSION, Identifier.parse(dimension)));
         Map<Structure, StructureStart> result = Map.copyOf(chunk.getAllStarts());
         START_CACHE.put(key, result);
@@ -142,7 +142,7 @@ final class Structures {
             for (int sz = cz - 8; sz <= cz + 8; sz++) {
                 for (var e : startsOf(world, ctx, dimension, sx, sz, minY, height).entrySet()) {
                     StructureStart start = e.getValue();
-                    if (start.isValid() && start.getBoundingBox().intersects(bx, bz, bx + 15, bz + 15)
+                    if (Compat.isValid(start) && start.getBoundingBox().intersects(bx, bz, bx + 15, bz + 15)
                         && e.getKey().terrainAdaptation() != net.minecraft.world.level.levelgen.structure.TerrainAdjustment.NONE) {
                         refs.add(new Ref(structures.getKey(e.getKey()).toString(), sx, sz, start));
                     }

@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
+use chunker_data::McVersion;
 use chunker_data::blocks::BlockState;
 use serde_json::Value;
 
@@ -333,18 +334,17 @@ impl HugeMushroom {
             }
         }
         let blocks = &region.env.blocks;
+        let version = region.env.version;
         let set_faces = |s: BlockState, faces: &[(&str, bool)]| -> BlockState {
-            if faces.iter().all(|(k, _)| blocks.has_property(s, k)) {
-                let mut r = s;
-                for (k, v) in faces {
-                    r = blocks
-                        .with_property(r, k, if *v { "true" } else { "false" })
-                        .unwrap();
-                }
-                r
-            } else {
-                s
+            // Up to 26.3 a block without all of the faces stays as it is.
+            if version < McVersion::V26_4 && !faces.iter().all(|(k, _)| blocks.has_property(s, k)) {
+                return s;
             }
+            faces.iter().fold(s, |s, (k, v)| {
+                blocks
+                    .with_property(s, k, if *v { "true" } else { "false" })
+                    .unwrap_or(s)
+            })
         };
         let fr = self.foliage_radius;
         if self.red {

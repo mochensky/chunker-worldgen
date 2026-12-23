@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use chunker_data::Identifier;
 use chunker_data::blocks::BlockState;
+use chunker_data::{Identifier, McVersion};
 
 use super::aquifer::{Aquifer, AquiferSamplers, FluidBlocks, FluidPicker, NoiseBasedAquifer};
 use crate::chunk::{BlockEnv, HeightmapKind, ProtoChunk};
@@ -124,7 +124,7 @@ impl NoiseTerrain {
     }
 
     /// `NoiseBasedChunkGenerator.iterateNoiseColumn`: the blocks of one column top-down until
-    /// `tester` matches. Returns the y above the first matching block (`getBaseHeight`), and
+    /// `tester` matches. Returns the y above the first matching block (`getBaseHeight`, `getFirstFreeHeight`), and
     /// fills `column` (bottom-up, from the clamped noise min y) when given (`getBaseColumn`).
     pub fn iterate_column(
         &self,
@@ -148,19 +148,25 @@ impl NoiseTerrain {
             c.resize(height as usize, BlockState::AIR);
         }
         let default_block = self.settings.default_block;
+        let columns = self.state.registries.version() >= McVersion::V26_4;
         let mut result = None;
         for y in (0..vol.size_y).rev() {
             let by = vol.block_y(y);
             let d = density[vol.index(0, y, 0)];
-            let state = nc
-                .aquifer
-                .compute_substance(&mut nc.ctx, x, by, z, d as f64)
-                .unwrap_or(default_block);
+            let substance = nc.aquifer.compute_substance(&mut nc.ctx, x, by, z, d as f64);
+            let state = substance.unwrap_or(default_block);
             if let Some(c) = column.as_deref_mut() {
                 c[y as usize] = state;
             }
             if let Some(kind) = tester
-                && crate::chunk::is_opaque_in(&self.env, kind, state)
+                && match kind {
+                    // `getFirstFreeHeight` of 26.4 knows only solid, fluid and air.
+                    HeightmapKind::WorldSurfaceWg | HeightmapKind::WorldSurface if columns => {
+                        substance != Some(BlockState::AIR)
+                    }
+                    _ if columns => substance.is_none(),
+                    _ => crate::chunk::is_opaque_in(&self.env, kind, state),
+                }
             {
                 result = Some(by + 1);
                 break;

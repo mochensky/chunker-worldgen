@@ -3,16 +3,17 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use chunker_data::Identifier;
+use chunker_data::{Identifier, McVersion};
 use serde_json::Value;
 
 use super::spline::Spline;
 use super::{
-    Axis, BinaryKind, BlendedNoiseParams, DensityFunction as D, Df, DistanceMetric, NoiseHolder, RoundKind,
-    SimpleKind, TilingMode, UnaryKind,
+    Axis, BinaryKind, BlendedNoiseParams, Coordinate, DensityFunction as D, Df, DistanceMetric, NoiseHolder,
+    RoundKind, SimpleKind, TilingMode, UnaryKind, UpscaleAxis, UpscaleMode,
 };
 use crate::codec::{self, f32_field, f64_field, field, i32_field, str_field};
 use crate::registry::WorldgenRegistries;
+use crate::terrain::material::VerticalAnchor;
 
 const MAX_REASONABLE: f32 = 1_000_000.0;
 
@@ -26,6 +27,19 @@ fn noise_value(v: &Value) -> Result<f32> {
 
 fn noise_value_field(obj: &Value, name: &str) -> Result<f32> {
     noise_value(field(obj, name)?).with_context(|| format!("field `{name}`"))
+}
+
+fn upscale_axis(obj: &Value, name: &str) -> Result<UpscaleAxis> {
+    let axis = field(obj, name)?;
+    let mode = str_field(axis, "mode")?;
+    let cell_size = i32_field(axis, "cell_size")?;
+    if !(1..=64).contains(&cell_size) {
+        bail!("cell_size {cell_size} of `{name}` is outside of [1; 64]");
+    }
+    Ok(UpscaleAxis {
+        mode: UpscaleMode::parse(mode).with_context(|| format!("unknown upscale mode {mode}"))?,
+        cell_size,
+    })
 }
 
 impl WorldgenRegistries {
@@ -117,8 +131,8 @@ impl WorldgenRegistries {
                     Some("mirrored_repeat") => TilingMode::MirroredRepeat,
                     Some(t) => bail!("unknown tiling {t}"),
                 };
-                let from_coordinate = i32_field(obj, "from_coordinate")?;
-                let to_coordinate = i32_field(obj, "to_coordinate")?;
+                let from_coordinate = self.gradient_coordinate(obj, "from_coordinate", axis)?;
+                let to_coordinate = self.gradient_coordinate(obj, "to_coordinate", axis)?;
                 if from_coordinate == to_coordinate {
                     bail!("from_coordinate cannot be equal to to_coordinate");
                 }
@@ -198,7 +212,27 @@ impl WorldgenRegistries {
             }
             "cache" => D::Cache(self.df_field(obj, "input")?),
             "blend_density" => D::BlendDensity(self.df_field(obj, "input")?),
-            "interpolated" => {
+            "upscale" if self.version() >= McVersion::V26_4 => D::Upscale {
+                input: self.df_field(obj, "input")?,
+                x: upscale_axis(obj, "x")?,
+                y: upscale_axis(obj, "y")?,
+                z: upscale_axis(obj, "z")?,
+            },
+            "domain_warp" if self.version() >= McVersion::V26_4 => {
+                let offsets = [
+                    self.df_field_or_zero(obj, "offset_x")?,
+                    self.df_field_or_zero(obj, "offset_y")?,
+                    self.df_field_or_zero(obj, "offset_z")?,
+                ];
+                if offsets.iter().all(|o| o.is_zero_constant()) {
+                    bail!("At least one of offset_x, offset_y, or offset_z must be specified");
+                }
+                D::DomainWarp {
+                    input: self.df_field(obj, "input")?,
+                    offsets,
+                }
+            }
+            "interpolated" if self.version() < McVersion::V26_4 => {
                 let cell_size_xz = i32_field(obj, "cell_size_xz")?;
                 let cell_size_y = i32_field(obj, "cell_size_y")?;
                 if cell_size_xz <= 0 || cell_size_y <= 0 {
@@ -268,6 +302,19 @@ impl WorldgenRegistries {
             }
         };
         Ok(Arc::new(node))
+    }
+
+    fn gradient_coordinate(&self, obj: &Value, name: &str, axis: Axis) -> Result<Coordinate> {
+        let v = field(obj, name)?;
+        if v.is_object() && self.version() >= McVersion::V26_4 {
+            if axis != Axis::Y {
+                bail!("Cannot use vertical anchor for {axis:?} axis");
+            }
+            return Ok(Coordinate::Anchor(
+                VerticalAnchor::parse(v).with_context(|| format!("in `{name}`"))?,
+            ));
+        }
+        Ok(Coordinate::Absolute(i32_field(obj, name)?))
     }
 
     fn parse_spline(&self, json: &Value) -> Result<Spline> {

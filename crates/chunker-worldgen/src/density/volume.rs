@@ -1,7 +1,8 @@
 use crate::math::{floor_div, floor_mod};
 
 /// `DensityVolume`: a regular 3D grid of block positions. Buffers are indexed y-fastest:
-/// `index = y + (x + z * size_x) * size_y`.
+/// `index = y + (x + z * size_x) * size_y`. Vanilla 26.4 swapped x and z in its buffers; the order is
+/// never visible in the results, so both versions keep this one here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DensityVolume {
     pub size_x: i32,
@@ -84,6 +85,16 @@ impl DensityVolume {
     #[inline(always)]
     pub fn size(&self) -> usize {
         (self.size_x * self.size_y * self.size_z) as usize
+    }
+
+    /// `fitsOnGrid`: every position of the volume is a multiple of the steps.
+    pub fn fits_on_grid(&self, step_x: i32, step_y: i32, step_z: i32) -> bool {
+        (self.size_x == 1 || self.step_x % step_x == 0)
+            && (self.size_y == 1 || self.step_y % step_y == 0)
+            && (self.size_z == 1 || self.step_z % step_z == 0)
+            && floor_mod(self.min_x, step_x) == 0
+            && floor_mod(self.min_y, step_y) == 0
+            && floor_mod(self.min_z, step_z) == 0
     }
 
     fn contains_relative(&self, rx: i32, ry: i32, rz: i32) -> bool {

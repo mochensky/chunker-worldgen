@@ -24,6 +24,7 @@ pub mod util;
 
 use std::sync::{Arc, OnceLock};
 
+use chunker_data::McVersion;
 use chunker_data::blocks::BlockState;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -32,6 +33,7 @@ use crate::chunk::HeightmapKind;
 use crate::density::SamplerContext;
 use crate::random::{LegacyRandom, RandomSource, WorldgenRandom};
 use crate::terrain::TerrainGenerator;
+use crate::terrain::column::NoiseColumn;
 use geom::BlockPos;
 use placement::PlacementKind;
 pub use registry::Structure;
@@ -44,6 +46,7 @@ pub struct StructureGenerator {
     pub registry: Arc<StructureRegistry>,
     pub templates: Arc<template::TemplateManager>,
     pub seed: i64,
+    pub version: McVersion,
     /// Indices of the structure sets whose structures can appear in this dimension's biomes.
     possible_sets: Vec<usize>,
     /// Lazily computed concentric ring positions, per set index.
@@ -111,7 +114,16 @@ impl GenContext<'_> {
         self.base_height(x, z, kind)
     }
 
-    /// `ChunkGenerator.getBaseColumn`: `(min y, blocks bottom-up)`.
+    pub fn version(&self) -> McVersion {
+        self.terrain.version
+    }
+
+    /// `ChunkGenerator.getBaseColumn` since 26.4.
+    pub fn noise_column(&self, x: i32, z: i32) -> NoiseColumn {
+        self.terrain.noise.base_column(x, z, self.min_y, self.height)
+    }
+
+    /// `ChunkGenerator.getBaseColumn` up to 26.3: `(min y, blocks bottom-up)`.
     pub fn base_column(&self, x: i32, z: i32) -> (i32, Vec<BlockState>) {
         let mut column = Vec::new();
         let (_, min_y) =
@@ -259,6 +271,7 @@ impl StructureGenerator {
             registry,
             templates,
             seed: terrain.state.seed,
+            version: terrain.version,
             possible_sets,
             rings: OnceLock::new(),
             ring_lists: OnceLock::new(),

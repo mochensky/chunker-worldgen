@@ -2,6 +2,7 @@
 
 mod basic;
 mod cave;
+mod crevasse;
 mod dungeon;
 mod end;
 mod geode;
@@ -22,6 +23,7 @@ use serde_json::Value;
 
 pub use basic::*;
 pub use cave::*;
+pub use crevasse::*;
 pub use dungeon::*;
 pub use end::*;
 pub use geode::*;
@@ -75,7 +77,8 @@ pub enum Feature {
     CoralTree(Arc<PlacedFeature>),
     Speleothem(Speleothem),
     SpeleothemCluster(Box<SpeleothemCluster>),
-    LargeDripstone(Box<LargeDripstone>),
+    LargeSpeleothem(Box<LargeSpeleothem>),
+    Crevasse(Box<Crevasse>),
     VegetationPatch(Box<VegetationPatch>),
     RootSystem(Box<RootSystem>),
     UnderwaterMagma(UnderwaterMagma),
@@ -154,7 +157,11 @@ impl Feature {
             "root_system" => Feature::RootSystem(Box::new(RootSystem::parse(p, json)?)),
             "speleothem" => Feature::Speleothem(Speleothem::parse(p, json)?),
             "speleothem_cluster" => Feature::SpeleothemCluster(Box::new(SpeleothemCluster::parse(p, json)?)),
-            "large_dripstone" => Feature::LargeDripstone(Box::new(LargeDripstone::parse(p, json)?)),
+            // `large_dripstone` became `large_speleothem` with its block as a field in 26.4.
+            "large_dripstone" | "large_speleothem" => {
+                Feature::LargeSpeleothem(Box::new(LargeSpeleothem::parse(p, json)?))
+            }
+            "crevasse" => Feature::Crevasse(Box::new(Crevasse::parse(p, json)?)),
             "coral_claw" => Feature::CoralClaw(p.placed(crate::codec::field(json, "feature")?)?),
             "coral_tree" => Feature::CoralTree(p.placed(crate::codec::field(json, "feature")?)?),
             "sculk_patch" => Feature::SculkPatch(SculkPatch::parse(json)?),
@@ -262,7 +269,8 @@ impl Feature {
             Feature::CoralTree(f) => coral_tree(region, random, origin, f),
             Feature::Speleothem(f) => f.place(region, random, origin),
             Feature::SpeleothemCluster(f) => f.place(region, random, origin),
-            Feature::LargeDripstone(f) => f.place(region, random, origin),
+            Feature::LargeSpeleothem(f) => f.place(region, random, origin),
+            Feature::Crevasse(f) => f.place(region, random, origin),
             Feature::VegetationPatch(f) => f.place(region, random, origin),
             Feature::RootSystem(f) => f.place(region, random, origin),
             Feature::UnderwaterMagma(f) => f.place(region, random, origin),

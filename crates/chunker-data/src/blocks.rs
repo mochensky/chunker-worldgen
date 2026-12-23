@@ -209,6 +209,16 @@ impl BlockFlags {
         self.0 & (1 << 60) != 0
     }
 
+    /// `FireBlock.canBurn(state)`: fire can spread to it.
+    pub fn can_burn(self) -> bool {
+        self.0 & (1 << 62) != 0
+    }
+
+    /// `BlockState.isSignalSource()`.
+    pub fn is_signal_source(self) -> bool {
+        self.0 & (1 << 63) != 0
+    }
+
     /// `Block.isFaceFull(getCollisionShape(), direction)`, `Direction.values()` order.
     #[inline(always)]
     pub fn collision_face_full(self, direction_index: usize) -> bool {
@@ -309,33 +319,45 @@ pub struct BlockRegistry {
     block_entities: Vec<Option<chunker_nbt::Compound>>,
     /// Per block: the block entity after `loadWithComponents({})`, saved.
     loaded_block_entities: Vec<Option<chunker_nbt::Compound>>,
-    /// Per state: shape tests of its collision face DOWN (`block_shapes.txt`).
-    shapes: Vec<u8>,
+    /// Per state: shape tests of its face DOWN (`block_shapes.txt`), collision shape, then outline.
+    shapes: Vec<u16>,
+    /// Per block: `NoteBlockInstrument` under or over a note block (`block_instruments.txt`).
+    instruments: Vec<Box<str>>,
 }
 
-static REGISTRY_26_3: OnceLock<Arc<BlockRegistry>> = OnceLock::new();
+/// The embedded tables of one release, parsed once per version that uses them.
+macro_rules! embedded_registry {
+    ($version:expr, $dir:literal) => {{
+        static REGISTRY: OnceLock<Arc<BlockRegistry>> = OnceLock::new();
+        REGISTRY
+            .get_or_init(|| {
+                Arc::new(
+                    BlockRegistry::parse(
+                        $version,
+                        include_str!(concat!("../data/", $dir, "/blocks.txt")),
+                        include_str!(concat!("../data/", $dir, "/block_flags.txt")),
+                        include_str!(concat!("../data/", $dir, "/block_colors.txt")),
+                        include_str!(concat!("../data/", $dir, "/block_classes.txt")),
+                        include_str!(concat!("../data/", $dir, "/block_transforms.txt")),
+                        include_bytes!(concat!("../data/", $dir, "/block_entities.nbt")),
+                        include_str!(concat!("../data/", $dir, "/block_shapes.txt")),
+                        include_str!(concat!("../data/", $dir, "/block_instruments.txt")),
+                    )
+                    .expect("embedded block table"),
+                )
+            })
+            .clone()
+    }};
+}
 
 impl BlockRegistry {
     /// The embedded registry for a version.
     pub fn for_version(version: McVersion) -> Arc<BlockRegistry> {
         match version {
-            McVersion::V26_3 => REGISTRY_26_3
-                .get_or_init(|| {
-                    Arc::new(
-                        Self::parse(
-                            version,
-                            include_str!("../data/26.3/blocks.txt"),
-                            include_str!("../data/26.3/block_flags.txt"),
-                            include_str!("../data/26.3/block_colors.txt"),
-                            include_str!("../data/26.3/block_classes.txt"),
-                            include_str!("../data/26.3/block_transforms.txt"),
-                            include_bytes!("../data/26.3/block_entities.nbt"),
-                            include_str!("../data/26.3/block_shapes.txt"),
-                        )
-                        .expect("embedded block table"),
-                    )
-                })
-                .clone(),
+            McVersion::V26_3 => embedded_registry!(version, "26.3"),
+            McVersion::V26_4 => embedded_registry!(version, "26.4"),
+            // The same tables, but a registry of its own: it reports the version it was made for.
+            McVersion::V26_4_1 => embedded_registry!(version, "26.4"),
         }
     }
 
@@ -348,6 +370,7 @@ impl BlockRegistry {
         transforms_text: &str,
         block_entities_nbt: &[u8],
         shapes_text: &str,
+        instruments_text: &str,
     ) -> Result<Self> {
         let mut blocks = Vec::new();
         let mut by_name = FxHashMap::default();
@@ -425,10 +448,10 @@ impl BlockRegistry {
                 .with_context(|| format!("unknown block {name} in block_classes.txt"))?;
             classes[id.0 as usize] = chain.to_owned();
         }
-        let shapes: Vec<u8> = shapes_text
+        let shapes: Vec<u16> = shapes_text
             .lines()
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(|l| u8::from_str_radix(l, 16))
+            .map(|l| u16::from_str_radix(l, 16))
             .collect::<Result<_, _>>()?;
         if shapes.len() != state_to_block.len() {
             bail!(
@@ -436,6 +459,17 @@ impl BlockRegistry {
                 shapes.len(),
                 state_to_block.len()
             );
+        }
+        let mut instruments: Vec<Box<str>> = vec!["harp".into(); blocks.len()];
+        for line in instruments_text
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            let (name, instrument) = line.split_once('=').context("block instrument line")?;
+            let id = by_name
+                .get(&Identifier::vanilla(name))
+                .with_context(|| format!("unknown block {name} in block_instruments.txt"))?;
+            instruments[id.0 as usize] = instrument.into();
         }
         let be_root = chunker_nbt::read_compressed(block_entities_nbt).context("block_entities.nbt")?;
         let table = |key: &str| -> Result<Vec<Option<chunker_nbt::Compound>>> {
@@ -484,6 +518,7 @@ impl BlockRegistry {
             block_entities,
             loaded_block_entities,
             shapes,
+            instruments,
         })
     }
 
@@ -492,14 +527,20 @@ impl BlockRegistry {
         self.loaded_block_entities[block.0 as usize].as_ref()
     }
 
-    /// `WallBlock.isCovered(aboveShape, TEST_SHAPE_POST)` with `state` as the block above a wall.
-    pub fn covers_wall_post(&self, state: BlockState) -> bool {
-        self.shapes[state.0 as usize] & 1 != 0
+    /// `WallBlock.isCovered(aboveShape, TEST_SHAPE_POST)` with this state above the wall; `outline`
+    /// takes its outline shape instead of the collision shape.
+    pub fn covers_wall_post(&self, state: BlockState, outline: bool) -> bool {
+        self.shapes[state.0 as usize] & (1 << (5 * outline as usize)) != 0
     }
 
     /// `WallBlock.isCovered(aboveShape, TEST_SHAPES_WALL[direction])`; `side` 0..4 = north, east, south, west.
-    pub fn covers_wall_side(&self, state: BlockState, side: usize) -> bool {
-        self.shapes[state.0 as usize] & (2 << side) != 0
+    pub fn covers_wall_side(&self, state: BlockState, side: usize, outline: bool) -> bool {
+        self.shapes[state.0 as usize] & (2 << (side + 5 * outline as usize)) != 0
+    }
+
+    /// `BlockState.instrument()`: what a note block next to it plays.
+    pub fn instrument(&self, block: BlockId) -> &str {
+        &self.instruments[block.0 as usize]
     }
 
     /// The block's default block entity NBT (`saveWithFullMetadata` of a fresh one at 0,0,0).
@@ -696,7 +737,18 @@ mod tests {
 
     #[test]
     fn basic_lookups() {
-        let reg = BlockRegistry::for_version(McVersion::V26_3);
+        for &version in McVersion::ALL {
+            check_lookups(version);
+        }
+        let new = BlockRegistry::for_version(McVersion::V26_4);
+        assert!(new.parse_state_str("minecraft:icicle").is_ok());
+        let old = BlockRegistry::for_version(McVersion::V26_3);
+        assert!(old.parse_state_str("minecraft:icicle").is_err());
+    }
+
+    fn check_lookups(version: McVersion) {
+        let reg = BlockRegistry::for_version(version);
+        assert_eq!(reg.version, version);
         assert_eq!(reg.name_of(BlockState::AIR).as_str(), "minecraft:air");
         let stone = reg.vanilla_default("stone");
         assert_eq!(reg.describe(stone), "minecraft:stone");

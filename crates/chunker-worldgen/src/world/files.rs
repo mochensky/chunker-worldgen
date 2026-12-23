@@ -155,9 +155,10 @@ impl WorldFiles {
         let data = level.get_compound("Data").context("level.dat has no Data")?;
         let data_version = data.get_i32("DataVersion").unwrap_or(0);
         let version = McVersion::from_data_version(data_version).with_context(|| {
+            let supported: Vec<&str> = McVersion::ALL.iter().map(|v| v.id()).collect();
             format!(
-                "world data version {data_version} is not supported (supported: {:?})",
-                McVersion::ALL
+                "the world was saved by an unsupported Minecraft version (data version {data_version}; supported: {})",
+                supported.join(", ")
             )
         })?;
         let level_name = data.get_str("LevelName").unwrap_or("world").to_owned();

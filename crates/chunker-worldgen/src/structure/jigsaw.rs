@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result, bail};
-use chunker_data::Identifier;
+use chunker_data::{Identifier, McVersion};
 use chunker_nbt::{Compound, List, Tag};
 use rustc_hash::FxHashMap;
 use serde_json::Value;
@@ -17,9 +17,11 @@ use super::util::shuffle;
 use super::{GenContext, Stub};
 use crate::chunk::HeightmapKind;
 use crate::codec::{self, field};
+use crate::density::{Df, SamplerContext};
 use crate::piece_boilerplate;
 use crate::providers::{HeightProvider, WeightedList};
 use crate::random::{LegacyRandom, RandomSource};
+use crate::random_state::RandomState;
 use crate::registry::WorldgenRegistries;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,11 +85,154 @@ pub enum ElementKind {
     List(Vec<PoolElement>),
 }
 
+/// `CornerConstraint` (26.4): densities some corners of a piece have to have, all of them met.
+#[derive(Debug)]
+pub struct CornerConstraint {
+    predicates: Vec<DensityPredicate>,
+    json: Value,
+}
+
+#[derive(Debug)]
+struct DensityPredicate {
+    function: Df,
+    acceptable: (f64, f64),
+    padding: i32,
+    /// Whether the corners at the top / at the bottom count.
+    corners: (bool, bool),
+    required: (i32, i32),
+}
+
+/// `InclusiveRange.codec`: a value, a pair or `{min_inclusive, max_inclusive}`.
+fn inclusive_range<T: Copy + PartialOrd>(
+    json: &Value,
+    value: impl Fn(&Value) -> Result<T>,
+) -> Result<(T, T)> {
+    let (min, max) = match json {
+        Value::Array(a) if a.len() == 2 => (value(&a[0])?, value(&a[1])?),
+        Value::Object(_) => (
+            value(field(json, "min_inclusive")?)?,
+            value(field(json, "max_inclusive")?)?,
+        ),
+        v => (value(v)?, value(v)?),
+    };
+    if min > max {
+        bail!("min_inclusive must be less than or equal to max_inclusive");
+    }
+    Ok((min, max))
+}
+
+impl CornerConstraint {
+    fn parse(reg: &WorldgenRegistries, json: &Value) -> Result<Self> {
+        let list = codec::as_array(json)?;
+        if list.is_empty() || list.len() > 10 {
+            bail!("a corner constraint has 1 to 10 predicates");
+        }
+        let predicates = list
+            .iter()
+            .map(|p| {
+                let padding = codec::opt_i32(p, "padding", 0)?;
+                let corners = match p.get("corners").map(codec::as_str).transpose()? {
+                    None | Some("all") => (true, true),
+                    Some("top") => (true, false),
+                    Some("bottom") => (false, true),
+                    Some(other) => bail!("unknown corners {other}"),
+                };
+                let required = inclusive_range(field(p, "required_corners")?, codec::as_i32)?;
+                let count = if corners == (true, true) { 8 } else { 4 };
+                if !(0..=8).contains(&padding) || required.0 < 1 || required.1 > count {
+                    bail!("padding or required corners out of range");
+                }
+                Ok(DensityPredicate {
+                    function: reg.parse_density_function(field(p, "density_function")?)?,
+                    acceptable: inclusive_range(field(p, "acceptable_density")?, |v| {
+                        v.as_f64().context("density is not a number")
+                    })?,
+                    padding,
+                    corners,
+                    required,
+                })
+            })
+            .collect::<Result<_>>()
+            .context("corner_constraint")?;
+        Ok(Self {
+            predicates,
+            json: json.clone(),
+        })
+    }
+
+    /// `CornerConstraint.test`.
+    fn test(&self, state: &RandomState, bbox: &BoundingBox) -> bool {
+        self.predicates.iter().all(|p| {
+            let sampler = state.sampler(&p.function);
+            let mut ctx = SamplerContext::uncached();
+            let ys = [
+                (p.corners.0, bbox.max_y + p.padding),
+                (p.corners.1, bbox.min_y - p.padding),
+            ];
+            let mut accepted = 0;
+            for (_, y) in ys.into_iter().filter(|(checked, _)| *checked) {
+                for z in [bbox.max_z + p.padding, bbox.min_z - p.padding] {
+                    for x in [bbox.max_x + p.padding, bbox.min_x - p.padding] {
+                        let density = sampler.sample_value(&mut ctx, x, y, z) as f64;
+                        if density >= p.acceptable.0 && density <= p.acceptable.1 {
+                            accepted += 1;
+                        }
+                    }
+                }
+            }
+            accepted >= p.required.0 && accepted <= p.required.1
+        })
+    }
+
+    /// The codec's `NbtOps` form: defaults left out, ranges as lists or single values.
+    fn to_nbt(&self) -> List {
+        let mut out = List::new();
+        for (p, json) in self
+            .predicates
+            .iter()
+            .zip(self.json.as_array().into_iter().flatten())
+        {
+            let mut c = Compound::new();
+            if let Some(f) = json.get("density_function") {
+                c.insert("density_function", json_to_nbt(f));
+            }
+            if p.acceptable.0 == p.acceptable.1 {
+                c.insert("acceptable_density", p.acceptable.0);
+            } else {
+                let mut l = List::new();
+                l.push(p.acceptable.0);
+                l.push(p.acceptable.1);
+                c.insert("acceptable_density", l);
+            }
+            if p.padding != 0 {
+                c.insert("padding", p.padding);
+            }
+            match p.corners {
+                (true, false) => c.insert("corners", "top"),
+                (false, true) => c.insert("corners", "bottom"),
+                _ => {}
+            }
+            if p.required.0 == p.required.1 {
+                c.insert("required_corners", p.required.0);
+            } else {
+                let mut l = List::new();
+                l.push(p.required.0);
+                l.push(p.required.1);
+                c.insert("required_corners", l);
+            }
+            out.push(c);
+        }
+        out
+    }
+}
+
 /// `StructurePoolElement`.
 #[derive(Debug)]
 pub struct PoolElement {
     pub kind: ElementKind,
     pub projection: Projection,
+    /// Since 26.4.
+    corner_constraint: Option<CornerConstraint>,
     /// Processors / placed feature parsed on first placement.
     resolved: Resolved,
 }
@@ -140,7 +285,11 @@ pub(crate) fn json_to_nbt(v: &Value) -> Tag {
 }
 
 impl PoolElement {
-    fn parse(json: &Value, projection_override: Option<Projection>) -> Result<Self> {
+    fn parse(
+        reg: &WorldgenRegistries,
+        json: &Value,
+        projection_override: Option<Projection>,
+    ) -> Result<Self> {
         let ty = codec::as_str(field(json, "element_type")?)?;
         let ty = ty.strip_prefix("minecraft:").unwrap_or(ty);
         let projection = match projection_override {
@@ -168,7 +317,7 @@ impl PoolElement {
             "list_pool_element" => {
                 let mut list = Vec::new();
                 for e in codec::as_array(field(json, "elements")?)? {
-                    list.push(PoolElement::parse(e, Some(projection))?);
+                    list.push(PoolElement::parse(reg, e, Some(projection))?);
                 }
                 if list.is_empty() {
                     bail!("Elements are empty");
@@ -177,9 +326,16 @@ impl PoolElement {
             }
             other => bail!("unknown pool element type {other}"),
         };
+        let corner_constraint = match json.get("corner_constraint") {
+            Some(c) if reg.version() >= McVersion::V26_4 && ty != "empty_pool_element" => {
+                Some(CornerConstraint::parse(reg, c)?)
+            }
+            _ => None,
+        };
         Ok(Self {
             kind,
             projection,
+            corner_constraint,
             resolved: Resolved::default(),
         })
     }
@@ -226,7 +382,16 @@ impl PoolElement {
             }
         }
         c.insert("projection", self.projection.name());
+        if let Some(constraint) = &self.corner_constraint {
+            c.insert("corner_constraint", constraint.to_nbt());
+        }
         c
+    }
+
+    fn corners_fit(&self, state: &RandomState, bbox: &BoundingBox) -> bool {
+        self.corner_constraint
+            .as_ref()
+            .is_none_or(|c| c.test(state, bbox))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -301,12 +466,12 @@ pub struct Pool {
 }
 
 impl Pool {
-    fn parse(json: &Value) -> Result<Pool> {
+    fn parse(reg: &WorldgenRegistries, json: &Value) -> Result<Pool> {
         let fallback =
             Identifier::parse(codec::as_str(field(json, "fallback")?)?).context("bad fallback pool")?;
         let mut templates = Vec::new();
         for e in codec::as_array(field(json, "elements")?)? {
-            let element = Arc::new(PoolElement::parse(field(e, "element")?, None)?);
+            let element = Arc::new(PoolElement::parse(reg, field(e, "element")?, None)?);
             let weight = codec::as_i32(field(e, "weight")?)?;
             for _ in 0..weight {
                 templates.push(element.clone());
@@ -364,7 +529,7 @@ impl PoolRegistry {
             let json = reg.packs.require_json("worldgen/template_pool", &id)?;
             pools.insert(
                 id.clone(),
-                Pool::parse(&json).with_context(|| format!("template pool {id}"))?,
+                Pool::parse(reg, &json).with_context(|| format!("template pool {id}"))?,
             );
         }
         Ok(Self { pools })
@@ -803,6 +968,9 @@ pub fn find_generation_point<'c>(ctx: &mut GenContext, config: &'c JigsawConfig)
             return None;
         }
     }
+    if !center_element.corners_fit(&ctx.terrain.state, &center.base.bbox) {
+        return None;
+    }
     let center_y = bottom_y + local_anchor.y;
     let start = BlockPos::new(center_x, center_y, center_z);
     Some(Stub::lazy(
@@ -998,7 +1166,9 @@ impl Placer<'_> {
                                 target_bb.min_z,
                             ));
                         }
-                        if !frees[children_free].contains(&target_bb) {
+                        if !frees[children_free].contains(&target_bb)
+                            || !target_element.corners_fit(&ctx.terrain.state, &target_bb)
+                        {
                             continue;
                         }
                         frees[children_free].placed.push(target_bb);

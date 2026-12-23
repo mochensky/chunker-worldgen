@@ -23,6 +23,11 @@ pub struct WorldgenRegistries {
 }
 
 impl WorldgenRegistries {
+    /// The Minecraft version whose generation these registries drive.
+    pub fn version(&self) -> chunker_data::McVersion {
+        self.blocks.version
+    }
+
     pub fn new(packs: DataPacks, blocks: Arc<BlockRegistry>) -> Self {
         Self {
             packs,

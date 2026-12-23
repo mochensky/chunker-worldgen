@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 
+use chunker_data::McVersion;
 use rustc_hash::FxHashMap;
 
 /// `Climate.quantizeCoord`.
@@ -43,9 +44,10 @@ impl Parameter {
         }
     }
 
+    /// `end_gap` is 1 since 26.4, where the end of a range no longer belongs to it.
     #[inline(always)]
-    pub fn distance(&self, target: i64) -> i64 {
-        let above = target - self.max;
+    fn distance(&self, target: i64, end_gap: i64) -> i64 {
+        let above = target - self.max + end_gap;
         let below = self.min - target;
         if above > 0 { above } else { below.max(0) }
     }
@@ -142,11 +144,12 @@ struct Node {
 }
 
 impl Node {
+    /// `end_gap` is 1 since 26.4, where the end of a range no longer belongs to it.
     #[inline(always)]
-    fn distance(&self, target: &[i64; 7]) -> i64 {
+    fn distance(&self, target: &[i64; 7], end_gap: i64) -> i64 {
         let mut d = 0i64;
         for i in 0..7 {
-            let x = self.space[i].distance(target[i]);
+            let x = self.space[i].distance(target[i], end_gap);
             d = d.wrapping_add(x.wrapping_mul(x));
         }
         d
@@ -166,16 +169,21 @@ pub struct ParameterList<T> {
     root: usize,
     /// Node index of the leaf for each value.
     tree_id: usize,
+    end_gap: i64,
 }
 
 static NEXT_TREE_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
 
 impl<T: Clone> ParameterList<T> {
-    pub fn new(values: Vec<(ParameterPoint, T)>) -> Self {
-        Self::with_children_per_node(values, 19)
+    pub fn new(version: McVersion, values: Vec<(ParameterPoint, T)>) -> Self {
+        Self::with_children_per_node(version, values, 19)
     }
 
-    pub fn with_children_per_node(values: Vec<(ParameterPoint, T)>, per_node: usize) -> Self {
+    pub fn with_children_per_node(
+        version: McVersion,
+        values: Vec<(ParameterPoint, T)>,
+        per_node: usize,
+    ) -> Self {
         assert!(
             !values.is_empty(),
             "Need at least one value to build the search tree."
@@ -200,6 +208,7 @@ impl<T: Clone> ParameterList<T> {
             nodes,
             root,
             tree_id,
+            end_gap: (version >= McVersion::V26_4) as i64,
         }
     }
 
@@ -216,7 +225,7 @@ impl<T: Clone> ParameterList<T> {
     pub fn find_value_brute_force(&self, target: &TargetPoint) -> &T {
         let fitness = |p: &ParameterPoint| {
             let sq = |p: Parameter, t: i64| {
-                let d = p.distance(t);
+                let d = p.distance(t, self.end_gap);
                 d * d
             };
             sq(p.temperature, target.temperature)
@@ -244,16 +253,16 @@ impl<T: Clone> ParameterList<T> {
         if n.leaf.is_some() {
             return node;
         }
-        let mut min_distance = candidate.map_or(i64::MAX, |c| self.nodes[c].distance(target));
+        let mut min_distance = candidate.map_or(i64::MAX, |c| self.nodes[c].distance(target, self.end_gap));
         let mut closest = candidate;
         for &child in &n.children {
-            let child_distance = self.nodes[child].distance(target);
+            let child_distance = self.nodes[child].distance(target, self.end_gap);
             if min_distance > child_distance {
                 let leaf = self.search(child, target, closest);
                 let leaf_distance = if child == leaf {
                     child_distance
                 } else {
-                    self.nodes[leaf].distance(target)
+                    self.nodes[leaf].distance(target, self.end_gap)
                 };
                 if min_distance > leaf_distance {
                     min_distance = leaf_distance;

@@ -4,11 +4,14 @@
 
 use super::climate::{Parameter as P, ParameterPoint, quantize};
 
+use chunker_data::McVersion;
+
 type Out = Vec<(ParameterPoint, &'static str)>;
 
 const N: Option<&str> = None;
 
 struct Builder {
+    version: McVersion,
     full: P,
     temperatures: [P; 5],
     humidities: [P; 5],
@@ -151,7 +154,7 @@ fn point(t: P, h: P, c: P, e: P, d: P, w: P, offset: f32) -> ParameterPoint {
 }
 
 impl Builder {
-    fn new() -> Self {
+    fn new(version: McVersion) -> Self {
         let temperatures = [
             span(-1.0, -0.45),
             span(-0.45, -0.15),
@@ -160,6 +163,7 @@ impl Builder {
             span(0.55, 1.0),
         ];
         Self {
+            version,
             full: span(-1.0, 1.0),
             temperatures,
             humidities: [
@@ -847,10 +851,13 @@ impl Builder {
 
     fn underground_biomes(&self, out: &mut Out) {
         let e = &self.erosions;
+        let new = self.version >= McVersion::V26_4;
+        // 26.4 keeps the caves without water out of the most humid places.
+        let not_lush = if new { span(-1.0, 0.7) } else { self.full };
         self.underground(
             out,
             self.full,
-            self.full,
+            not_lush,
             span(0.8, 1.0),
             self.full,
             self.full,
@@ -870,7 +877,7 @@ impl Builder {
         self.underground(
             out,
             self.full,
-            self.full,
+            not_lush,
             sp(self.coast_c, self.inland_c),
             sp(e[5], e[6]),
             span(-1.1, -0.85),
@@ -887,6 +894,18 @@ impl Builder {
             0.0,
             "deep_dark",
         );
+        if new {
+            self.underground(
+                out,
+                span(-1.0, -0.8),
+                not_lush,
+                sp(self.deep_ocean_c, self.ocean_c),
+                self.full,
+                span(0.5, 1.1),
+                0.0,
+                "ice_caves",
+            );
+        }
     }
 
     fn pick_middle(&self, ti: usize, hi: usize, w: P) -> &'static str {
@@ -985,9 +1004,9 @@ impl Builder {
 }
 
 /// The `minecraft:overworld` preset (biome paths without namespace).
-pub fn overworld_parameters() -> Vec<(ParameterPoint, &'static str)> {
+pub fn overworld_parameters(version: McVersion) -> Vec<(ParameterPoint, &'static str)> {
     let mut out = Vec::with_capacity(8000);
-    Builder::new().add_biomes(&mut out);
+    Builder::new(version).add_biomes(&mut out);
     out
 }
 

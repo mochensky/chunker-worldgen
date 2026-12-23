@@ -15,23 +15,29 @@ pub struct EntityTables {
     enchantable: FxHashMap<String, i32>,
 }
 
-static TABLES_26_3: OnceLock<Arc<EntityTables>> = OnceLock::new();
+macro_rules! embedded_tables {
+    ($dir:literal) => {{
+        static TABLES: OnceLock<Arc<EntityTables>> = OnceLock::new();
+        TABLES
+            .get_or_init(|| {
+                Arc::new(
+                    EntityTables::parse(
+                        include_str!(concat!("../data/", $dir, "/entity_attributes.txt")),
+                        include_str!(concat!("../data/", $dir, "/item_enchantable.txt")),
+                    )
+                    .expect("embedded entity tables"),
+                )
+            })
+            .clone()
+    }};
+}
 
 impl EntityTables {
     /// The embedded tables for a version.
     pub fn for_version(version: McVersion) -> Arc<EntityTables> {
         match version {
-            McVersion::V26_3 => TABLES_26_3
-                .get_or_init(|| {
-                    Arc::new(
-                        Self::parse(
-                            include_str!("../data/26.3/entity_attributes.txt"),
-                            include_str!("../data/26.3/item_enchantable.txt"),
-                        )
-                        .expect("embedded entity tables"),
-                    )
-                })
-                .clone(),
+            McVersion::V26_3 => embedded_tables!("26.3"),
+            McVersion::V26_4 | McVersion::V26_4_1 => embedded_tables!("26.4"),
         }
     }
 

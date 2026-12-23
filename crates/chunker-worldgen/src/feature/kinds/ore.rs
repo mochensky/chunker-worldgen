@@ -1,6 +1,8 @@
 //! `OreFeature` and `ScatteredOreFeature`.
 
 use anyhow::Result;
+use chunker_data::McVersion;
+use chunker_data::blocks::BlockState;
 use serde_json::Value;
 
 use super::basic::Replacement;
@@ -8,7 +10,7 @@ use crate::chunk::HeightmapKind;
 use crate::codec::{f32_field, field, i32_field};
 use crate::feature::Region;
 use crate::feature::registry::Parser;
-use crate::math;
+use crate::math::{self, Trig};
 use crate::random::RandomSource;
 use crate::structure::geom::{BlockPos, Direction};
 
@@ -27,18 +29,30 @@ impl Ore {
         })
     }
 
-    /// `AbstractOreFeature.canPlaceOre`.
-    fn can_place(
+    /// The replacement for the block at `pos`. Up to 26.3 a target refused for its air exposure
+    /// lets the next one try (`canPlaceOre`), since 26.4 the first matching target decides.
+    fn replacement(
         &self,
         region: &Region,
-        state: chunker_data::blocks::BlockState,
+        state: BlockState,
         random: &mut dyn RandomSource,
-        target: &Replacement,
         pos: BlockPos,
-    ) -> bool {
-        if !target.target.test(&region.env.blocks, state, pos, random) {
-            return false;
+    ) -> Option<BlockState> {
+        for t in &self.targets {
+            if t.target.test(&region.env.blocks, state, pos, random) {
+                if self.check_air_exposure(region, random, pos) {
+                    return Some(t.state);
+                }
+                if region.env.version >= McVersion::V26_4 {
+                    return None;
+                }
+            }
         }
+        None
+    }
+
+    /// `checkAirExposure`.
+    fn check_air_exposure(&self, region: &Region, random: &mut dyn RandomSource, pos: BlockPos) -> bool {
         let d = self.discard_chance_on_air_exposure;
         let skip_air_check = if d <= 0.0 {
             true
@@ -69,6 +83,22 @@ impl Ore {
         let z_start = origin.z - ceil_spread - max_radius;
         let size_xz = 2 * (ceil_spread + max_radius);
         let size_y = 2 * (2 + max_radius);
+        if region.env.version >= McVersion::V26_4 {
+            let below_surface = (x_start..x_start + size_xz).any(|x| {
+                (z_start..z_start + size_xz)
+                    .any(|z| region.height(HeightmapKind::OceanFloorWg, x, z) >= y_start)
+            });
+            return below_surface
+                && self.place_columns(
+                    region,
+                    random,
+                    [x0, y0, z0],
+                    [x1, y1, z1],
+                    x_start,
+                    z_start,
+                    size_xz,
+                );
+        }
         for xp in x_start..=x_start + size_xz {
             for zp in z_start..=z_start + size_xz {
                 if y_start <= region.height(HeightmapKind::OceanFloorWg, xp, zp) {
@@ -100,19 +130,7 @@ impl Ore {
         let size = self.size as usize;
         let mut placed = 0;
         let mut tested = vec![false; (size_xz * size_y * size_xz).max(0) as usize + 1];
-        let mut data = vec![0.0f64; size * 4];
-        for i in 0..size {
-            let step = i as f32 / self.size as f32;
-            let xx = math::lerp_f64(step as f64, x0, x1);
-            let yy = math::lerp_f64(step as f64, y0, y1);
-            let zz = math::lerp_f64(step as f64, z0, z1);
-            let ss = random.next_double() * self.size as f64 / 16.0;
-            let r = ((math::mth_sin((std::f32::consts::PI * step) as f64) + 1.0) as f64 * ss + 1.0) / 2.0;
-            data[i * 4] = xx;
-            data[i * 4 + 1] = yy;
-            data[i * 4 + 2] = zz;
-            data[i * 4 + 3] = r;
-        }
+        let mut data = self.balls(region.env.trig, random, [x0, y0, z0], [x1, y1, z1]);
         for i1 in 0..size.saturating_sub(1) {
             if data[i1 * 4 + 3] > 0.0 {
                 for i2 in i1 + 1..size {
@@ -169,12 +187,9 @@ impl Ore {
                             let pos = BlockPos::new(x, y, z);
                             if region.ensure_can_write(pos) {
                                 let state = region.get(pos);
-                                for t in &self.targets {
-                                    if self.can_place(region, state, random, t, pos) {
-                                        region.set_section_raw(pos, t.state);
-                                        placed += 1;
-                                        break;
-                                    }
+                                if let Some(ore) = self.replacement(region, state, random, pos) {
+                                    region.set_section_raw(pos, ore);
+                                    placed += 1;
                                 }
                             }
                         }
@@ -183,6 +198,115 @@ impl Ore {
             }
         }
         placed > 0
+    }
+
+    /// The balls of a vein on the line from `a` to `b`: x, y, z and radius of each.
+    fn balls(&self, trig: Trig, random: &mut dyn RandomSource, a: [f64; 3], b: [f64; 3]) -> Vec<f64> {
+        let mut data = Vec::with_capacity(self.size as usize * 4);
+        for i in 0..self.size {
+            let step = i as f32 / self.size as f32;
+            for axis in 0..3 {
+                data.push(math::lerp_f64(step as f64, a[axis], b[axis]));
+            }
+            let ss = random.next_double() * self.size as f64 / 16.0;
+            data.push(((trig.sin((std::f32::consts::PI * step) as f64) + 1.0) as f64 * ss + 1.0) / 2.0);
+        }
+        data
+    }
+
+    /// `doPlace` of 26.4: the balls are merged into one range of heights per column, and the
+    /// columns are filled in x, z order.
+    fn place_columns(
+        &self,
+        region: &mut Region,
+        random: &mut dyn RandomSource,
+        a: [f64; 3],
+        b: [f64; 3],
+        x_start: i32,
+        z_start: i32,
+        size_xz: i32,
+    ) -> bool {
+        let size = self.size as usize;
+        let mut data = self.balls(region.env.trig, random, a, b);
+        let max_radius = (0..size).map(|i| data[i * 4 + 3]).fold(0.0, f64::max);
+        // `Mth.length(x, y, z)`
+        let (lx, ly, lz) = (b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+        let step_distance = (lx * lx + ly * ly + lz * lz).sqrt() / self.size as f64;
+        for i in 0..size.saturating_sub(1) {
+            let radius = data[i * 4 + 3];
+            if radius <= 0.0 {
+                continue;
+            }
+            for j in i + 1..size {
+                let other = data[j * 4 + 3];
+                if other <= 0.0 {
+                    continue;
+                }
+                let distance = (j - i) as f64 * step_distance;
+                let dr = radius - other;
+                if dr * dr > distance * distance {
+                    if dr > 0.0 {
+                        data[j * 4 + 3] = -1.0;
+                    } else {
+                        data[i * 4 + 3] = -1.0;
+                        break;
+                    }
+                }
+                if distance > max_radius {
+                    break;
+                }
+            }
+        }
+        let (lowest, highest) = (region.min_y(), region.max_y());
+        let (x_last, z_last) = (x_start + size_xz - 1, z_start + size_xz - 1);
+        let mut columns = vec![(i32::MAX, i32::MIN); (size_xz * size_xz) as usize];
+        for ball in data.as_chunks::<4>().0 {
+            let &[xx, yy, zz, r] = ball;
+            if r < 0.0 {
+                continue;
+            }
+            let x_min = math::floor(xx - r).max(x_start);
+            let z_min = math::floor(zz - r).max(z_start);
+            let x_max = math::floor(xx + r).max(x_min).min(x_last);
+            let z_max = math::floor(zz + r).max(z_min).min(z_last);
+            for x in x_min..=x_max {
+                let dx = x as f64 + 0.5 - xx;
+                let after_x = r * r - dx * dx;
+                if after_x <= 0.0 {
+                    continue;
+                }
+                for z in z_min..=z_max {
+                    let dz = z as f64 + 0.5 - zz;
+                    let remaining = after_x - dz * dz;
+                    if remaining <= 0.0 {
+                        continue;
+                    }
+                    let half = remaining.sqrt();
+                    let low = (math::floor(yy - 0.5 - half) + 1).max(lowest);
+                    let high = (math::ceil(yy - 0.5 + half) - 1).min(highest);
+                    if low <= high {
+                        let c = &mut columns[((x - x_start) * size_xz + z - z_start) as usize];
+                        *c = (c.0.min(low), c.1.max(high));
+                    }
+                }
+            }
+        }
+        let mut placed = false;
+        for (i, &(low, high)) in columns.iter().enumerate() {
+            let (x, z) = (x_start + i as i32 / size_xz, z_start + i as i32 % size_xz);
+            for y in low..=high {
+                let pos = BlockPos::new(x, y, z);
+                if !region.ensure_can_write(pos) {
+                    continue;
+                }
+                let state = region.get(pos);
+                if let Some(ore) = self.replacement(region, state, random, pos) {
+                    region.set_section_raw(pos, ore);
+                    placed = true;
+                }
+            }
+        }
+        placed
     }
 
     /// `ScatteredOreFeature.place`.
@@ -201,11 +325,8 @@ impl Ore {
             let zd = axis();
             let pos = origin.offset(xd, yd, zd);
             let state = region.get(pos);
-            for t in &self.targets {
-                if self.can_place(region, state, random, t, pos) {
-                    region.set(pos, t.state, 2);
-                    break;
-                }
+            if let Some(ore) = self.replacement(region, state, random, pos) {
+                region.set(pos, ore, 2);
             }
         }
         true

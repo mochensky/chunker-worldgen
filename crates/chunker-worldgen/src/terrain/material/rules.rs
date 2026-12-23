@@ -15,7 +15,7 @@ use crate::density::Df;
 use crate::registry::WorldgenRegistries;
 
 /// `VerticalAnchor`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VerticalAnchor {
     Absolute(i32),
     AboveBottom(i32),

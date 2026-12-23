@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use chunker_data::Identifier;
 use chunker_data::blocks::BlockState;
+use chunker_data::{Identifier, McVersion};
 use serde_json::Value;
 
 use crate::codec::{self, field, i32_field};
@@ -43,6 +43,7 @@ pub struct AquiferConfig {
 pub struct NoiseGeneratorSettings {
     pub id: Identifier,
     pub noise: NoiseSettings,
+    /// The block of the bare terrain; air since 26.4, where the material rule places every block.
     pub default_block: BlockState,
     pub default_fluid: BlockState,
     pub router: NoiseRouter,
@@ -115,7 +116,11 @@ impl WorldgenRegistries {
         Ok(NoiseGeneratorSettings {
             id,
             noise,
-            default_block: self.parse_block_state(field(json, "default_block")?)?,
+            default_block: if self.version() < McVersion::V26_4 {
+                self.parse_block_state(field(json, "default_block")?)?
+            } else {
+                BlockState::AIR
+            },
             default_fluid: self.parse_block_state(field(json, "default_fluid")?)?,
             router,
             material_rule: field(json, "material_rule")?.clone(),

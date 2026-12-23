@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
+use chunker_data::McVersion;
 use serde_json::Value;
 
 use super::{Attachment, TreeCtx};
@@ -15,7 +16,10 @@ use crate::random::RandomSource;
 use crate::structure::geom::{Axis, BlockPos, Direction};
 
 pub enum Kind {
-    Straight,
+    Straight {
+        /// Always 1 up to 26.3.
+        trunk_width: IntProvider,
+    },
     Forking,
     Giant,
     MegaJungle,
@@ -54,7 +58,12 @@ impl TrunkPlacer {
     pub fn parse(p: &Parser, json: &Value) -> Result<Self> {
         let int = |n: &str| IntProvider::parse(field(json, n)?);
         let kind = match type_name(json)?.as_str() {
-            "straight_trunk_placer" => Kind::Straight,
+            "straight_trunk_placer" => Kind::Straight {
+                trunk_width: match json.get("trunk_width") {
+                    Some(w) if p.reg.version() >= McVersion::V26_4 => IntProvider::parse(w)?,
+                    _ => IntProvider::Constant(1),
+                },
+            },
             "forking_trunk_placer" => Kind::Forking,
             "giant_trunk_placer" => Kind::Giant,
             "mega_jungle_trunk_placer" => Kind::MegaJungle,
@@ -152,12 +161,20 @@ impl TrunkPlacer {
         origin: BlockPos,
     ) -> Vec<Attachment> {
         match &self.kind {
-            Kind::Straight => {
-                Self::place_below_trunk(ctx, random, origin.below());
-                for y in 0..tree_height {
-                    self.place_log(ctx, random, origin.above_n(y), None);
+            Kind::Straight { trunk_width } => {
+                let width = trunk_width.sample(random);
+                let corner = origin.offset(-((width - 1) / 2), 0, -((width - 1) / 2));
+                // `BlockPos.betweenClosed`: x runs fastest.
+                let square = || (0..width).flat_map(move |z| (0..width).map(move |x| corner.offset(x, 0, z)));
+                for p in square() {
+                    Self::place_below_trunk(ctx, random, p.below());
                 }
-                vec![Attachment::new(origin.above_n(tree_height), 0, false)]
+                for y in 0..tree_height {
+                    for p in square() {
+                        self.place_log(ctx, random, p.above_n(y), None);
+                    }
+                }
+                vec![Attachment::new(corner.above_n(tree_height), 0, width == 2)]
             }
             Kind::Forking => self.forking(ctx, random, tree_height, origin),
             Kind::Giant => self.giant(ctx, random, tree_height, origin),
@@ -169,8 +186,8 @@ impl TrunkPlacer {
                     let mut bx = 0;
                     let mut bz = 0;
                     for b in 0..5 {
-                        bx = (1.5f32 + math::mth_cos(angle as f64) * b as f32) as i32;
-                        bz = (1.5f32 + math::mth_sin(angle as f64) * b as f32) as i32;
+                        bx = (1.5f32 + ctx.region.env.trig.cos(angle as f64) * b as f32) as i32;
+                        bz = (1.5f32 + ctx.region.env.trig.sin(angle as f64) * b as f32) as i32;
                         let p = origin.offset(bx, branch_height - 3 + b / 2, bz);
                         self.place_log(ctx, random, p, None);
                     }

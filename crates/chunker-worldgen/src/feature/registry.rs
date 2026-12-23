@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use chunker_data::Identifier;
 use chunker_data::blocks::{BlockId, BlockState, Fluid};
+use chunker_data::{Identifier, McVersion};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 
@@ -65,6 +65,22 @@ fn strip_hash(s: &str) -> (bool, &str) {
         Some(t) => (true, t),
         None => (false, s),
     }
+}
+
+/// The fluids a set of ids stands for: since 26.4 flowing water and lava are states of `water` and
+/// `lava`.
+pub(super) fn fluids_of(version: McVersion, mut fluids: Vec<Fluid>) -> Vec<Fluid> {
+    if version >= McVersion::V26_4 {
+        for (still, flowing) in [
+            (Fluid::Water, Fluid::FlowingWater),
+            (Fluid::Lava, Fluid::FlowingLava),
+        ] {
+            if fluids.contains(&still) {
+                fluids.push(flowing);
+            }
+        }
+    }
+    fluids
 }
 
 impl<'a> Parser<'a> {
@@ -156,9 +172,11 @@ impl<'a> Parser<'a> {
                 .collect::<Result<_>>()?,
             other => bail!("invalid fluid holder set {other}"),
         };
-        ids.iter()
+        let fluids: Vec<Fluid> = ids
+            .iter()
             .map(|i| Fluid::from_id(&i.to_string()).with_context(|| format!("unknown fluid {i}")))
-            .collect()
+            .collect::<Result<_>>()?;
+        Ok(fluids_of(self.reg.version(), fluids))
     }
 
     pub fn biome_set(&self, json: &Value) -> Result<BiomeSet> {

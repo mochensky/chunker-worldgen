@@ -371,4 +371,5 @@ pub(crate) fn decorate_chunk(
         }
     }
     chunks[4].status = ChunkStatus::Features;
+    chunks[4].noise_biomes = None;
 }

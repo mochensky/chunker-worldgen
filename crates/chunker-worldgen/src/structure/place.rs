@@ -297,7 +297,7 @@ pub fn update_from_neighbour_shapes(region: &mut Region, state: BlockState, pos:
     ] {
         let n = pos.relative(d, 1);
         let ns = region.get(n);
-        s = behaviour::update_shape(region, s, pos, d, n, ns);
+        s = behaviour::update_shape(region, s, pos, d, ns);
     }
     s
 }

@@ -2,13 +2,14 @@
 
 use std::sync::Arc;
 
-use anyhow::{Result, bail};
-use chunker_data::blocks::{BlockState, Fluid};
+use anyhow::{Context, Result, bail};
+use chunker_data::blocks::{BlockFlags, BlockState, Fluid};
 use serde_json::Value;
 
 use super::Region;
 use super::registry::{BiomeSet, Parser};
 use crate::block_set::StateSet;
+use crate::chunk::HeightmapKind;
 use crate::codec::{as_array, field, type_name};
 use crate::structure::geom::{BlockPos, Direction};
 use crate::terrain::material::VerticalAnchor;
@@ -17,7 +18,9 @@ use crate::terrain::material::VerticalAnchor;
 pub enum BlockPredicate {
     MatchingBlocks(BlockPos, Arc<StateSet>),
     MatchingBlockTag(BlockPos, Arc<StateSet>),
-    MatchingFluids(BlockPos, Vec<Fluid>),
+    MatchingFluids(BlockPos, Vec<Fluid>, Vec<FluidProperty>),
+    /// Since 26.4: below the first free block of a heightmap.
+    BelowHeightmap(HeightmapKind),
     MatchingBiomes(BiomeSet),
     HasSturdyFace(BlockPos, Direction),
     Solid(BlockPos),
@@ -31,6 +34,51 @@ pub enum BlockPredicate {
     Unobstructed,
     HeightRange(VerticalAnchor, VerticalAnchor),
     VolumeMatch(BlockPos, BlockPos, Box<BlockPredicate>),
+}
+
+/// One property of a `StatePropertiesPredicate` on a fluid state of 26.4 (`source`, `level`), as an
+/// inclusive range of its values. Nothing matches an unknown property or value.
+#[derive(Debug)]
+pub struct FluidProperty {
+    source: bool,
+    range: Option<(i32, i32)>,
+}
+
+impl FluidProperty {
+    fn parse_all(json: &Value) -> Result<Vec<Self>> {
+        let object = json.as_object().context("fluid properties are not an object")?;
+        object
+            .iter()
+            .map(|(name, matcher)| {
+                let source = name == "source";
+                let value = |v: &Value| -> Result<Option<i32>> {
+                    let text = crate::codec::as_str(v)?;
+                    Ok(match name.as_str() {
+                        "source" => text.parse::<bool>().ok().map(i32::from),
+                        "level" => text.parse().ok().filter(|l| (1..=8).contains(l)),
+                        _ => None,
+                    })
+                };
+                let range = match matcher {
+                    Value::Object(o) => {
+                        let bound = |key: &str, open: i32| o.get(key).map_or(Ok(Some(open)), value);
+                        bound("min", i32::MIN)?.zip(bound("max", i32::MAX)?)
+                    }
+                    exact => value(exact)?.map(|v| (v, v)),
+                };
+                Ok(Self { source, range })
+            })
+            .collect()
+    }
+
+    fn matches(&self, flags: &BlockFlags) -> bool {
+        let value = if self.source {
+            flags.is_fluid_source() as i32
+        } else {
+            flags.fluid_amount() as i32
+        };
+        flags.has_fluid() && self.range.is_some_and(|(min, max)| value >= min && value <= max)
+    }
 }
 
 pub fn parse_offset(json: &Value, name: &str) -> Result<BlockPos> {
@@ -60,9 +108,17 @@ impl BlockPredicate {
             "matching_block_tag" => {
                 BlockPredicate::MatchingBlockTag(offset()?, p.tag(crate::codec::str_field(json, "tag")?)?)
             }
-            "matching_fluids" => {
-                BlockPredicate::MatchingFluids(offset()?, p.fluid_set(field(json, "fluids")?)?)
-            }
+            "matching_fluids" => BlockPredicate::MatchingFluids(
+                offset()?,
+                p.fluid_set(field(json, "fluids")?)?,
+                match json.get("state") {
+                    Some(state) => FluidProperty::parse_all(state)?,
+                    None => Vec::new(),
+                },
+            ),
+            "below_heightmap" => BlockPredicate::BelowHeightmap(HeightmapKind::from_key(
+                crate::codec::str_field(json, "heightmap")?,
+            )?),
             "matching_biomes" => BlockPredicate::MatchingBiomes(p.biome_set(field(json, "biomes")?)?),
             "has_sturdy_face" => BlockPredicate::HasSturdyFace(
                 offset()?,
@@ -103,7 +159,11 @@ impl BlockPredicate {
             BlockPredicate::MatchingBlocks(o, set) | BlockPredicate::MatchingBlockTag(o, set) => {
                 set.contains(region.get(pos.add(*o)))
             }
-            BlockPredicate::MatchingFluids(o, fluids) => fluids.contains(&region.fluid(pos.add(*o))),
+            BlockPredicate::MatchingFluids(o, fluids, properties) => {
+                let flags = region.flags(pos.add(*o));
+                fluids.contains(&flags.fluid()) && properties.iter().all(|p| p.matches(&flags))
+            }
+            BlockPredicate::BelowHeightmap(kind) => pos.y < region.first_available(*kind, pos.x, pos.z),
             BlockPredicate::MatchingBiomes(set) => set.contains(region.biome(pos)),
             BlockPredicate::HasSturdyFace(o, d) => {
                 let at = pos.add(*o);

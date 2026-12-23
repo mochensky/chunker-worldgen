@@ -142,10 +142,12 @@ impl Dimension {
             biomes,
             generator.get("biome_source").context("no biome_source")?,
         )?);
-        let state = Arc::new(RandomState::new(
+        let state = Arc::new(RandomState::for_dimension(
             reg.clone(),
             world.seed,
-            settings.legacy_random_source,
+            &settings,
+            min_y,
+            height,
         ));
         let terrain = TerrainGenerator::new(reg, biomes.clone(), settings, state, source, env.clone())
             .with_context(|| format!("setting up {id}"))?;
@@ -216,14 +218,14 @@ impl Dimension {
             chunk.structures_nbt = Some(structures_nbt(structures, &own, &references));
         }
         chunk.status = ChunkStatus::StructureReferences;
-        chunk.fill_biomes(neighbor(0, 0));
-        chunk.status = ChunkStatus::Biomes;
         let neighbors = NeighborBiomes {
             center_x: chunk_x,
             center_z: chunk_z,
             chunks: std::array::from_fn(|i| neighbor(i as i32 % 3 - 1, i as i32 / 3 - 1)),
             beardifier: beard,
         };
+        self.terrain.fill_biomes(&mut chunk, &neighbors);
+        chunk.status = ChunkStatus::Biomes;
         self.terrain.build_terrain(&mut chunk, &neighbors);
         chunk.status = ChunkStatus::Terrain;
         chunk

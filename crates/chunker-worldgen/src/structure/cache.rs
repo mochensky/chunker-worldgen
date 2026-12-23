@@ -153,7 +153,7 @@ pub fn structures_nbt(
     let mut starts = chunker_nbt::Compound::new();
     for start in own {
         let id = ids[start.structure].id.as_str();
-        starts.insert(id, start.to_nbt(id));
+        starts.insert(id, start.to_nbt(structures.version, id));
     }
     let mut refs: Vec<(&str, Vec<i64>)> = Vec::new();
     for r in references {

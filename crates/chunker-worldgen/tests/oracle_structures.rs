@@ -8,7 +8,7 @@ mod common;
 
 use std::sync::Arc;
 
-use chunker_data::Identifier;
+use chunker_data::{Identifier, McVersion};
 use chunker_worldgen::biome::{BiomeRegistry, BiomeSource};
 use chunker_worldgen::chunk::BlockEnv;
 use chunker_worldgen::random_state::RandomState;
@@ -17,7 +17,7 @@ use chunker_worldgen::structure::registry::StructureRegistry;
 use chunker_worldgen::structure::template::TemplateManager;
 use chunker_worldgen::structure::{StructureGenerator, kind_implemented};
 use chunker_worldgen::terrain::TerrainGenerator;
-use common::{Oracle, vanilla_registries};
+use common::{Oracle, per_version, vanilla_registries};
 use rustc_hash::FxHashMap;
 use serde_json::{Value, json};
 
@@ -70,12 +70,12 @@ struct Setup {
     structures: StructureGenerator,
 }
 
-fn setup(dim: &Dim) -> Option<Setup> {
-    let reg = vanilla_registries()?;
+fn setup(version: McVersion, dim: &Dim) -> Option<Setup> {
+    let reg = vanilla_registries(version)?;
     let biomes = BiomeRegistry::load(&reg.packs).unwrap();
     let env = BlockEnv::load(&reg).unwrap();
     let settings = reg.noise_settings(&Identifier::vanilla(dim.settings)).unwrap();
-    let state = Arc::new(RandomState::new(reg.clone(), SEED, settings.legacy_random_source));
+    let state = Arc::new(RandomState::new(reg.clone(), SEED, &settings));
     let source = Arc::new(BiomeSource::parse(&reg, &biomes, &dim.source).unwrap());
     let terrain = TerrainGenerator::new(&reg, biomes.clone(), settings, state, source, env).unwrap();
     let registry = Arc::new(StructureRegistry::load(&reg, &biomes).unwrap());
@@ -87,10 +87,10 @@ fn setup(dim: &Dim) -> Option<Setup> {
     Some(Setup { terrain, structures })
 }
 
-#[test]
-fn stronghold_rings_match_vanilla() {
-    let Some(s) = setup(&overworld()) else { return };
-    let Some(mut oracle) = Oracle::start() else { return };
+per_version! {
+    fn stronghold_rings_match_vanilla(version) {
+    let Some(s) = setup(version, &overworld()) else { return };
+    let Some(mut oracle) = Oracle::start(version) else { return };
     let set = s
         .structures
         .registry
@@ -104,6 +104,7 @@ fn stronghold_rings_match_vanilla() {
     )]);
     let ours: Vec<String> = ours.iter().map(|(x, z)| format!("{x},{z}")).collect();
     assert_eq!(format!("ok {}", ours.join(" ")), expected[0]);
+    }
 }
 
 /// Chunks where random-spread placements fire (several grid cells per set).
@@ -145,8 +146,8 @@ fn candidate_chunks(s: &Setup) -> Vec<(i32, i32)> {
     out
 }
 
-fn check_dimension(dim: Dim) {
-    let Some(s) = setup(&dim) else { return };
+fn check_dimension(version: McVersion, dim: Dim) {
+    let Some(s) = setup(version, &dim) else { return };
     let chunks = candidate_chunks(&s);
     let queries: Vec<String> = chunks
         .iter()
@@ -165,7 +166,7 @@ fn check_dimension(dim: Dim) {
     let results: Vec<Option<Vec<String>>> = std::thread::scope(|scope| {
         let handles: Vec<_> = parts
             .iter()
-            .map(|p| scope.spawn(move || Oracle::start().map(|mut o| o.query_batch(p))))
+            .map(|p| scope.spawn(move || Oracle::start(version).map(|mut o| o.query_batch(p))))
             .collect();
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
@@ -197,7 +198,7 @@ fn check_dimension(dim: Dim) {
             let id = s.structures.structure_id(st).to_string();
             ours.insert(
                 id.clone(),
-                chunker_nbt::canonical(&chunker_nbt::Tag::Compound(st.to_nbt(&id))),
+                chunker_nbt::canonical(&chunker_nbt::Tag::Compound(st.to_nbt(version, &id))),
             );
         }
         for (id, canon) in &expected {
@@ -221,7 +222,7 @@ fn check_dimension(dim: Dim) {
     let mut compared: Vec<_> = compared.into_iter().collect();
     compared.sort();
     eprintln!(
-        "{}: {} chunks, compared starts: {compared:?}",
+        "{version} {}: {} chunks, compared starts: {compared:?}",
         dim.id,
         chunks.len()
     );
@@ -233,17 +234,20 @@ fn check_dimension(dim: Dim) {
     );
 }
 
-#[test]
-fn overworld_structure_starts_match_vanilla() {
-    check_dimension(overworld());
+per_version! {
+    fn overworld_structure_starts_match_vanilla(version) {
+    check_dimension(version, overworld());
+    }
 }
 
-#[test]
-fn nether_structure_starts_match_vanilla() {
-    check_dimension(nether());
+per_version! {
+    fn nether_structure_starts_match_vanilla(version) {
+    check_dimension(version, nether());
+    }
 }
 
-#[test]
-fn end_structure_starts_match_vanilla() {
-    check_dimension(end());
+per_version! {
+    fn end_structure_starts_match_vanilla(version) {
+    check_dimension(version, end());
+    }
 }

@@ -433,6 +433,69 @@ pub fn mth_cos(v: f64) -> f32 {
     sin_table()[((v * 10430.378350470453 + 16384.0) as i64 & 65535) as usize]
 }
 
+/// The `Mth.sin` table of 26.4: the quarter turns are exact.
+fn sin_table_v2() -> &'static [f32; 65536] {
+    use std::sync::OnceLock;
+    static TABLE: OnceLock<Box<[f32; 65536]>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut t = Box::new(*sin_table());
+        t[0] = 0.0;
+        t[16384] = 1.0;
+        t[32768] = 0.0;
+        t[49152] = -1.0;
+        t
+    })
+}
+
+/// `Mth.sin(double)` since 26.4: rounds to the nearest table entry and is odd.
+#[inline]
+pub fn mth_sin_v2(v: f64) -> f32 {
+    let entry = |v: f64| sin_table_v2()[((v * 10430.378350470453 + 0.5) as i64 & 65535) as usize];
+    if v >= 0.0 { entry(v) } else { -entry(-v) }
+}
+
+/// `Mth.cos(double)` since 26.4.
+#[inline]
+pub fn mth_cos_v2(v: f64) -> f32 {
+    let v = if v >= 0.0 { v } else { -v };
+    sin_table_v2()[((v * 10430.378350470453 + 16384.0 + 0.5) as i64 & 65535) as usize]
+}
+
+/// `Mth.sin` and `Mth.cos` of a version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trig {
+    /// Up to 26.3: truncates to a table entry.
+    Truncating,
+    /// Since 26.4: rounds to the nearest one.
+    Rounding,
+}
+
+impl Trig {
+    pub fn of(version: chunker_data::McVersion) -> Self {
+        if version >= chunker_data::McVersion::V26_4 {
+            Trig::Rounding
+        } else {
+            Trig::Truncating
+        }
+    }
+
+    #[inline]
+    pub fn sin(self, v: f64) -> f32 {
+        match self {
+            Trig::Truncating => mth_sin(v),
+            Trig::Rounding => mth_sin_v2(v),
+        }
+    }
+
+    #[inline]
+    pub fn cos(self, v: f64) -> f32 {
+        match self {
+            Trig::Truncating => mth_cos(v),
+            Trig::Rounding => mth_cos_v2(v),
+        }
+    }
+}
+
 /// `Mth.wrapDegrees(float)`.
 pub fn wrap_degrees_f32(degrees: f32) -> f32 {
     let mut r = degrees % 360.0;

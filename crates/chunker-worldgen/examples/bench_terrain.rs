@@ -1,5 +1,5 @@
-//! Single-threaded terrain benchmark: `cargo run --release -p chunker-worldgen --example bench_terrain [chunks]`.
-//! Needs `vanilla/26.3/server-26.3.jar` (run `cargo xtask vanilla`).
+//! Single-threaded terrain benchmark: `cargo run --release -p chunker-worldgen --example bench_terrain [chunks] [version]`.
+//! Needs `vanilla/<version>/server-<version>.jar` (run `cargo xtask vanilla --version <version>`).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -17,17 +17,23 @@ fn main() -> anyhow::Result<()> {
         .nth(1)
         .and_then(|a| a.parse().ok())
         .unwrap_or(200);
+    let version = match std::env::args().nth(2) {
+        Some(v) => McVersion::parse(&v).expect("unsupported version"),
+        None => McVersion::LATEST,
+    };
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut packs = DataPacks::new();
-    packs.push(PackSource::zip_file(&root.join("vanilla/26.3/server-26.3.jar"))?);
+    packs.push(PackSource::zip_file(
+        &root.join(format!("vanilla/{version}/server-{version}.jar")),
+    )?);
     let reg = Arc::new(WorldgenRegistries::new(
         packs,
-        BlockRegistry::for_version(McVersion::V26_3),
+        BlockRegistry::for_version(version),
     ));
     let biomes = BiomeRegistry::load(&reg.packs)?;
     let env = BlockEnv::load(&reg)?;
     let settings = reg.noise_settings(&Identifier::vanilla("overworld"))?;
-    let state = Arc::new(RandomState::new(reg.clone(), 12345, false));
+    let state = Arc::new(RandomState::new(reg.clone(), 12345, &settings));
     let source = Arc::new(BiomeSource::parse(
         &reg,
         &biomes,
@@ -49,7 +55,7 @@ fn main() -> anyhow::Result<()> {
             beardifier: None,
         };
         let mut chunk = ProtoChunk::new(env.clone(), cx, cz, -64, 384);
-        chunk.fill_biomes(&resolvers[4]);
+        generator.fill_biomes(&mut chunk, &neighbors);
         chunk.status = ChunkStatus::Biomes;
         generator.build_terrain(&mut chunk, &neighbors);
         count += 1;

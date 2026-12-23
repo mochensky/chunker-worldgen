@@ -1,5 +1,6 @@
 //! `MaterialSystem` (26.3 surface rules + ore veins) and per-chunk rule evaluation.
 
+mod columns;
 pub mod rules;
 
 use std::sync::Arc;
@@ -9,6 +10,7 @@ use chunker_data::Identifier;
 use chunker_data::blocks::BlockState;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+pub use columns::FillInputs;
 pub use rules::{GenerationContext, MaterialCondition, MaterialParser, MaterialRule, VerticalAnchor};
 
 use crate::biome::{BiomeId, BiomeRegistry};
@@ -40,12 +42,14 @@ pub struct MaterialSystem {
     /// `rule` with every registry lookup resolved once, so per-chunk compilation takes no locks.
     template: Template,
     biomes: Arc<BiomeRegistry>,
+    blocks: Arc<chunker_data::blocks::BlockRegistry>,
     eroded_badlands: Option<BiomeId>,
     frozen_oceans: [Option<BiomeId>; 2],
     packed_ice: BlockState,
     snow_block: BlockState,
     water_block: chunker_data::blocks::BlockId,
     default_block_id: chunker_data::blocks::BlockId,
+    dirt: chunker_data::blocks::BlockId,
 }
 
 fn generate_bands(
@@ -117,6 +121,7 @@ impl MaterialSystem {
         let rule = parser.rule(&settings.material_rule)?;
         let template = Template::build(&state, &rule)?;
         Ok(Self {
+            blocks: reg.clone(),
             default_block: settings.default_block,
             sea_level: settings.sea_level,
             preliminary_surface: state.sampler(&settings.router.chunk_surface_level),
@@ -141,6 +146,7 @@ impl MaterialSystem {
             packed_ice: reg.vanilla_default("packed_ice"),
             snow_block: reg.vanilla_default("snow_block"),
             water_block: reg.block_of(reg.vanilla_default("water")),
+            dirt: reg.block_of(reg.vanilla_default("dirt")),
             default_block_id: reg.block_of(settings.default_block),
             biomes,
         })
@@ -1030,7 +1036,15 @@ impl MaterialSystem {
                 }
                 if self.frozen_oceans.contains(&Some(surface_biome)) {
                     let min_surface = ctx.get_min_surface_level();
-                    self.frozen_ocean_extension(chunk, min_surface, surface_biome, bx, bz, starting_height);
+                    self.frozen_ocean_extension(
+                        chunk,
+                        min_surface,
+                        surface_biome,
+                        bx,
+                        bz,
+                        starting_height,
+                        &mut |chunk, y, state| set_column_block(chunk, bx, y, bz, state, min_y, max_y),
+                    );
                 }
             }
         }
@@ -1062,20 +1076,31 @@ impl MaterialSystem {
         ctx.try_apply(&rule, x, y, z)
     }
 
-    fn eroded_badlands_extension(&self, chunk: &mut ProtoChunk, x: i32, z: i32, height: i32) {
+    /// Top of the pillar of an eroded badlands column, if there is one.
+    fn eroded_badlands_top(&self, x: i32, z: i32) -> Option<f64> {
         let buffer = min_f64(
             (self.badlands_surface.get(x as f64, 0.0, z as f64) as f64 * 8.25).abs(),
             (self.badlands_pillar.get(x as f64 * 0.2, 0.0, z as f64 * 0.2) * 15.0) as f64,
         );
         if buffer <= 0.0 {
-            return;
+            return None;
         }
         let floor = (self
             .badlands_pillar_roof
             .get(x as f64 * 0.75, 0.0, z as f64 * 0.75) as f64
             * 1.5)
             .abs();
-        let top = 64.0 + min_f64(buffer * buffer * 2.5, (floor * 50.0).ceil() + 24.0);
+        Some(64.0 + min_f64(buffer * buffer * 2.5, (floor * 50.0).ceil() + 24.0))
+    }
+
+    fn is_water(&self, state: BlockState) -> bool {
+        self.blocks.block_of(state) == self.water_block
+    }
+
+    fn eroded_badlands_extension(&self, chunk: &mut ProtoChunk, x: i32, z: i32, height: i32) {
+        let Some(top) = self.eroded_badlands_top(x, z) else {
+            return;
+        };
         let start_y = crate::math::floor(top);
         if height > start_y {
             return;
@@ -1108,6 +1133,7 @@ impl MaterialSystem {
         x: i32,
         z: i32,
         height: i32,
+        set_block: &mut dyn FnMut(&mut ProtoChunk, i32, BlockState),
     ) {
         let iceberg = min_f64(
             (self.iceberg_surface.get(x as f64, 0.0, z as f64) as f64 * 8.25).abs(),
@@ -1141,7 +1167,6 @@ impl MaterialSystem {
         let min_snow_height = self.sea_level + 18 + random.next_int_bounded(10);
         let mut snow_depth = 0;
         let reg = chunk.blocks.clone();
-        let (min_y, max_y) = (chunk.min_y, chunk.max_y());
         let mut y = height.max(top as i32 + 1);
         while y >= min_surface {
             let block = chunk.get_block(x, y, z);
@@ -1156,10 +1181,10 @@ impl MaterialSystem {
             };
             if place {
                 if snow_depth <= max_snow_depth && y > min_snow_height {
-                    set_column_block(chunk, x, y, z, self.snow_block, min_y, max_y);
+                    set_block(chunk, y, self.snow_block);
                     snow_depth += 1;
                 } else {
-                    set_column_block(chunk, x, y, z, self.packed_ice, min_y, max_y);
+                    set_block(chunk, y, self.packed_ice);
                 }
             }
             y -= 1;

@@ -318,7 +318,7 @@ impl Columns for ProtoColumns<'_> {
         self.0.get_block(x, y, z)
     }
     fn biome(&mut self, x: i32, y: i32, z: i32) -> u16 {
-        self.0.noise_biome(x >> 2, y >> 2, z >> 2).0
+        self.0.stored_biome(x, y, z).0
     }
 }
 
@@ -331,7 +331,8 @@ pub fn render_chunk(chunk: &mut ProtoChunk, has_ceiling: bool) -> ChunkPixels {
 /// Decoded section of a stored chunk.
 struct StoredSection {
     blocks: Vec<BlockState>,
-    biomes: [u16; 64],
+    /// One value for the whole section, 64 (a 4x4x4 cell each) or 4096 (26.4), in y, z, x order.
+    biomes: Vec<u16>,
 }
 
 /// A chunk read from a region file, decoded lazily section by section.
@@ -454,7 +455,7 @@ impl<'a> StoredChunk<'a> {
                     _ => blocks.fill(palette.first().copied().unwrap_or(BlockState::AIR)),
                 }
             }
-            let mut biomes = [NO_BIOME; 64];
+            let mut biomes = vec![NO_BIOME];
             if let Some(bi) = nbt.get_compound("biomes") {
                 let palette: Vec<u16> = bi
                     .get_list("palette")
@@ -472,9 +473,15 @@ impl<'a> StoredChunk<'a> {
                 match bi.get_long_array("data") {
                     Some(data) if palette.len() > 1 => {
                         let bits = ceil_log2(palette.len());
-                        for (i, b) in biomes.iter_mut().enumerate() {
-                            *b = palette.get(unpack(data, bits, i)).copied().unwrap_or(NO_BIOME);
-                        }
+                        // Up to 26.3 a section stores 64 biomes: one long per value of `bits`.
+                        let count = if data.len() == 64usize.div_ceil(64 / bits as usize) {
+                            64
+                        } else {
+                            4096
+                        };
+                        biomes = (0..count)
+                            .map(|i| palette.get(unpack(data, bits, i)).copied().unwrap_or(NO_BIOME))
+                            .collect();
                     }
                     _ => biomes.fill(palette.first().copied().unwrap_or(NO_BIOME)),
                 }
@@ -525,7 +532,11 @@ impl Columns for StoredChunk<'_> {
             return NO_BIOME;
         };
         match self.section(si) {
-            Some(s) => s.biomes[((((y >> 2) & 3) << 4) | (((z >> 2) & 3) << 2) | ((x >> 2) & 3)) as usize],
+            Some(s) => match s.biomes.len() {
+                4096 => s.biomes[(((y & 15) << 8) | ((z & 15) << 4) | (x & 15)) as usize],
+                64 => s.biomes[((((y >> 2) & 3) << 4) | (((z >> 2) & 3) << 2) | ((x >> 2) & 3)) as usize],
+                _ => s.biomes[0],
+            },
             None => NO_BIOME,
         }
     }

@@ -58,6 +58,8 @@ known_blocks! {
     stone_brick_stairs, mossy_stone_brick_stairs, stone_slab, stone_brick_slab, mossy_stone_brick_slab,
     mossy_stone_brick_wall, torch, wall_torch, oak_fence, spruce_fence, dark_oak_fence, pale_oak_fence, acacia_fence,
     birch_fence, jungle_fence, ladder, dispenser, andesite, granite, diorite, jungle_leaves, carved_pumpkin, jack_o_lantern, iron_chain,
+    attached_pumpkin_stem, pumpkin_stem, melon_stem, hay_block, hopper, piston, sticky_piston, moving_piston,
+    nether_portal, scaffolding, tripwire_hook,
 }
 
 macro_rules! known_tags {

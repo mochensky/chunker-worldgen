@@ -24,7 +24,7 @@ fn main() -> Result<()> {
     for index in 0..1024 {
         let Some(raw) = region.get(index) else { continue };
         let nbt = raw.decode_nbt()?;
-        let status = nbt.get_str("Status").unwrap_or("?");
+        let status = nbt.get_str("Status").or(nbt.get_str("status")).unwrap_or("?");
         let sections = nbt.get_list("sections").map_or(0, |l| l.len());
         let (cx, cz) = (x * 32 + (index % 32) as i32, z * 32 + (index / 32) as i32);
         println!("chunk {cx:>5} {cz:>5}: {status}, {sections} sections");

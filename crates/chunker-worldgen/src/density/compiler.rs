@@ -1,16 +1,20 @@
-//! `DensityFunctionCompiler` + `DfRewriteRule` + every `compileSampler` of 26.3.
+//! `DensityFunctionCompiler` + `DfRewriteRule` + every `compileSampler`.
 
 use std::sync::Arc;
 
+use chunker_data::McVersion;
 use rustc_hash::FxHashMap;
 
+use super::domain_warp::DomainWarp;
 use super::sampler::{ContextKey, GradientMode, Sampler, SamplerRef};
 use super::spline::{CompiledSpline, Spline};
+use super::upscale::Upscale;
 use super::{
     Axis, BinaryKind, DensityFunction as D, Df, NoiseHolder, SimpleKind, TilingMode, UnaryKind, axes,
 };
 use crate::noise::{NoiseStack, SimplexNoise};
 use crate::random::{AnyRandom, LegacyRandom, RandomSource};
+use crate::terrain::material::GenerationContext;
 
 /// Environment needed while compiling (`DensityFunction.CompileContext`).
 pub trait CompileEnv {
@@ -20,6 +24,10 @@ pub trait CompileEnv {
     fn random(&self, id: &str) -> AnyRandom;
     /// `createEndIslandRandom()`.
     fn end_island_random(&self) -> LegacyRandom;
+    /// `verticalAnchors()` (since 26.4).
+    fn vertical_anchors(&self) -> GenerationContext;
+    /// The version whose compile rules apply.
+    fn version(&self) -> McVersion;
 }
 
 /// Hash-map key wrapper using structural equality of density functions.
@@ -119,6 +127,7 @@ impl DensityCompiler {
 
 /// `DfRewriteRule.SliceUniformAxes`.
 fn slice_uniform_axes(parent: u8, function: &Df) -> Df {
+    // 26.4 slices gradients too, which changes no value.
     if matches!(&**function, D::Constant(_) | D::Gradient { .. }) {
         return function.clone();
     }
@@ -358,6 +367,32 @@ fn rewrite_children(f: &Df, rule: &mut dyn FnMut(&Df) -> Df) -> Df {
                 })
             }
         }
+        D::Upscale { input, x, y, z } => {
+            let n = rule(input);
+            if same!(&n, input) {
+                f.clone()
+            } else {
+                Arc::new(D::Upscale {
+                    input: n,
+                    x: *x,
+                    y: *y,
+                    z: *z,
+                })
+            }
+        }
+        D::DomainWarp { input, offsets } => {
+            let n = rule(input);
+            let [x, y, z] = offsets;
+            let (nx, ny, nz) = (rule(x), rule(y), rule(z));
+            if same!(&n, input; &nx, x; &ny, y; &nz, z) {
+                f.clone()
+            } else {
+                Arc::new(D::DomainWarp {
+                    input: n,
+                    offsets: [nx, ny, nz],
+                })
+            }
+        }
         D::Slice {
             axis,
             coordinate,
@@ -485,19 +520,25 @@ fn compile_inner(env: &dyn CompileEnv, f: &Df) -> SamplerRef {
             from_value,
             to_value,
         } => {
+            let anchors = env.vertical_anchors();
+            let from_coordinate = from_coordinate.resolve(&anchors);
+            let mut to_coordinate = to_coordinate.resolve(&anchors);
+            if to_coordinate == from_coordinate {
+                to_coordinate = from_coordinate + 1;
+            }
             let range = to_coordinate - from_coordinate;
             let factor = (to_value - from_value) / range as f32;
             let mode = match tiling {
                 TilingMode::ClampToEdge => GradientMode::Clamped {
-                    min: (*from_coordinate).min(*to_coordinate),
-                    max: (*from_coordinate).max(*to_coordinate),
+                    min: from_coordinate.min(to_coordinate),
+                    max: from_coordinate.max(to_coordinate),
                 },
                 TilingMode::Repeat => GradientMode::Repeat { range },
                 TilingMode::MirroredRepeat => GradientMode::MirroredRepeat { range },
             };
             S::Gradient {
                 axis: *axis,
-                from_coordinate: *from_coordinate,
+                from_coordinate,
                 from_value: *from_value,
                 factor,
                 mode,
@@ -649,6 +690,7 @@ fn compile_inner(env: &dyn CompileEnv, f: &Df) -> SamplerRef {
             S::Spline {
                 spline: compiled,
                 coordinates: samplers,
+                v2: env.version() >= McVersion::V26_4,
             }
         }
         D::Lerp { alpha, first, second } => {
@@ -663,7 +705,24 @@ fn compile_inner(env: &dyn CompileEnv, f: &Df) -> SamplerRef {
                 S::Lerp(a, fi, se)
             }
         }
-        D::Clamp { input, min, max } => S::Clamp(compile(env, input), *min, *max),
+        D::Clamp { input, min, max } => {
+            let i = compile(env, input);
+            if env.version() < McVersion::V26_4 {
+                S::Clamp(i, *min, *max)
+            } else {
+                let range = input.range();
+                let (below, above) = (*min <= range.min(), *max >= range.max());
+                if below && above {
+                    return i;
+                } else if above {
+                    S::ConstMax(i, *min)
+                } else if below {
+                    S::ConstMin(i, *max)
+                } else {
+                    S::Clamp(i, *min, *max)
+                }
+            }
+        }
         D::RangeChoice {
             input,
             min_inclusive,
@@ -686,6 +745,7 @@ fn compile_inner(env: &dyn CompileEnv, f: &Df) -> SamplerRef {
                     max: *max_exclusive,
                     in_range: compile(env, when_in_range),
                     out_of_range: compile(env, when_out_of_range),
+                    lazy: env.version() >= McVersion::V26_4,
                 },
             }
         }
@@ -695,18 +755,21 @@ fn compile_inner(env: &dyn CompileEnv, f: &Df) -> SamplerRef {
             functions,
         } => {
             let i = compile(env, input);
+            let lazy = env.version() >= McVersion::V26_4;
             if thresholds.len() == 1 {
                 S::IntervalSelectSingle {
                     input: i,
                     threshold: thresholds[0],
                     if_below: compile(env, functions.first().unwrap()),
                     if_above: compile(env, functions.last().unwrap()),
+                    lazy,
                 }
             } else {
                 S::IntervalSelect {
                     input: i,
                     thresholds: thresholds.clone(),
                     samplers: functions.iter().map(|f| compile(env, f)).collect(),
+                    lazy,
                 }
             }
         }
@@ -724,6 +787,27 @@ fn compile_inner(env: &dyn CompileEnv, f: &Df) -> SamplerRef {
             inv_xz: 1.0 / *cell_size_xz as f32,
             inv_y: 1.0 / *cell_size_y as f32,
         },
+        D::Upscale { input, x, y, z } => S::Upscale(Upscale {
+            input: compile(env, input),
+            x: *x,
+            y: *y,
+            z: *z,
+        }),
+        D::DomainWarp { input, offsets } => {
+            let i = compile(env, input);
+            let [x, y, z] = offsets;
+            if let (Some(x), Some(y), Some(z)) = (x.constant_value(), y.constant_value(), z.constant_value())
+            {
+                S::Offset(i, [x as i32, y as i32, z as i32])
+            } else {
+                S::DomainWarp(DomainWarp {
+                    offset_x: compile(env, x),
+                    offset_y: (input.domain_axes() & axes::Y != 0).then(|| compile(env, y)),
+                    offset_z: compile(env, z),
+                    input: i,
+                })
+            }
+        }
         D::Slice {
             axis,
             coordinate,

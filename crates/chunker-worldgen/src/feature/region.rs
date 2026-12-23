@@ -4,11 +4,12 @@
 //! Vanilla's region cache also holds chunks out to distance 8 at `structure_starts`: they have no
 //! blocks, so reads there see air (and heightmaps the bottom of the world). Writes there are refused.
 
+use chunker_data::McVersion;
 use chunker_data::blocks::{BlockId, BlockState, Fluid};
 use chunker_nbt::Compound;
 
 use super::FeatureEnv;
-use crate::biome::BiomeId;
+use crate::biome::{BiomeId, ChunkBiomes};
 use crate::chunk::{HeightmapKind, ProtoChunk};
 use crate::random::AnyRandom;
 use crate::structure::geom::{BlockPos, BoundingBox, Direction};
@@ -213,8 +214,13 @@ impl<'a> Region<'a> {
         }
     }
 
-    /// `getBiome(pos)` through the region's `BiomeManager`.
+    /// `getBiome(pos)`: the block's own one (26.4) or through the region's `BiomeManager`.
     pub fn biome(&self, p: BlockPos) -> BiomeId {
+        if let Some(i) = self.slot(p.x, p.z)
+            && let ChunkBiomes::Blocks(b) = &self.chunks[i].biomes
+        {
+            return b.get(p.x, p.y, p.z);
+        }
         let env = self.env;
         let min_q = env.min_y >> 2;
         let max_q = min_q + (env.height >> 2) - 1;
@@ -244,8 +250,40 @@ impl<'a> Region<'a> {
         }
     }
 
+    /// `getBlockTicks().hasScheduledTick(pos, block)`.
+    pub fn has_block_tick(&self, p: BlockPos, block: BlockId) -> bool {
+        self.slot(p.x, p.z)
+            .is_some_and(|i| self.chunks[i].block_ticks.has(block, p.x, p.y, p.z))
+    }
+
+    /// The decorated chunk.
+    pub fn center(&mut self) -> &mut ProtoChunk {
+        &mut *self.chunks[4]
+    }
+
+    /// [`Region::height`] without priming the heightmap for later writes.
+    pub fn first_available(&self, kind: HeightmapKind, x: i32, z: i32) -> i32 {
+        let Some(i) = self.slot(x, z) else {
+            return self.env.min_y;
+        };
+        let chunk = &self.chunks[i];
+        if chunk.heightmaps.is_primed(kind) {
+            return chunk.heightmaps.first_available(kind, x & 15, z & 15);
+        }
+        (chunk.min_y..=chunk.max_y())
+            .rev()
+            .find(|&y| crate::chunk::is_opaque_in(&chunk.env, kind, chunk.get_block(x, y, z)))
+            .map_or(chunk.min_y, |y| y + 1)
+    }
+
     /// `scheduleTick(pos, fluid, delay)`.
     pub fn schedule_fluid_tick(&mut self, p: BlockPos, fluid: Fluid) {
+        let fluid = match fluid {
+            // One fluid type for both since 26.4.
+            Fluid::FlowingWater if self.env.version >= McVersion::V26_4 => Fluid::Water,
+            Fluid::FlowingLava if self.env.version >= McVersion::V26_4 => Fluid::Lava,
+            other => other,
+        };
         if let Some(chunk) = self.chunk_mut(p) {
             chunk.fluid_ticks.schedule(fluid, p.x, p.y, p.z, 0);
         }

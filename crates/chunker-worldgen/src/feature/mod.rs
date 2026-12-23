@@ -15,12 +15,13 @@ pub mod tree;
 use std::sync::Arc;
 
 use anyhow::Result;
-use chunker_data::Identifier;
 use chunker_data::blocks::BlockRegistry;
+use chunker_data::{Identifier, McVersion};
 
 use crate::biome::manager::BiomeManager;
 use crate::biome::{BiomeId, BiomeRegistry};
 use crate::chunk::BlockEnv;
+use crate::math::Trig;
 use crate::random::{PositionalRandomFactory, RandomSource, WorldgenRandom, XoroshiroRandom};
 use crate::registry::WorldgenRegistries;
 use crate::structure::geom::BlockPos;
@@ -32,6 +33,9 @@ pub use registry::{FeatureRegistry, PlacedFeature};
 
 /// World level data shared by all decorations of a dimension.
 pub struct FeatureEnv {
+    pub version: McVersion,
+    /// `Mth.sin` / `Mth.cos` of the version.
+    pub trig: Trig,
     pub reg: Arc<WorldgenRegistries>,
     pub blocks: Arc<BlockRegistry>,
     pub chunk_env: Arc<BlockEnv>,
@@ -100,6 +104,8 @@ impl FeatureEnv {
         let moon = crate::entity::MoonTimeline::load(&reg, dimension_type)?;
         let possible_biomes = terrain.biome_source.possible_biomes();
         Ok(Self {
+            version: reg.version(),
+            trig: Trig::of(reg.version()),
             b: blocks::KnownBlocks::load(&blocks)?,
             t: blocks::KnownTags::load(&reg)?,
             behaviours: behaviour::Behaviours::load(&reg)?,
@@ -152,8 +158,8 @@ pub fn decorate(
     // Biomes present in the sections of the 3x3 chunks, restricted to the source's biomes.
     let mut present = vec![false; env.biomes.len()];
     region.for_each_chunk(|chunk| {
-        for s in &chunk.sections {
-            for b in s.biomes {
+        for section in 0..chunk.sections.len() {
+            for b in chunk.biomes.palette(section) {
                 present[b.0 as usize] = true;
             }
         }

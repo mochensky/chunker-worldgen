@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use chunker_data::Identifier;
+use chunker_data::{Identifier, McVersion};
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 
@@ -12,19 +12,37 @@ use crate::density::{Df, NoiseHolder};
 use crate::noise::NoiseStack;
 use crate::random::{AnyRandom, LegacyRandom, PositionalRandomFactory, RandomAlgorithm, RandomSource};
 use crate::registry::WorldgenRegistries;
+use crate::settings::NoiseGeneratorSettings;
+use crate::terrain::material::GenerationContext;
 
 pub struct RandomState {
     pub seed: i64,
     pub legacy_random_source: bool,
     pub random: PositionalRandomFactory,
     pub registries: Arc<WorldgenRegistries>,
+    /// `VerticalAnchor.Context`: the heights both the generator and the dimension cover.
+    pub anchors: GenerationContext,
     noise_instances: Mutex<FxHashMap<Identifier, Arc<NoiseStack>>>,
     positional_randoms: Mutex<FxHashMap<String, PositionalRandomFactory>>,
     compiler: Mutex<DensityCompiler>,
 }
 
 impl RandomState {
-    pub fn new(registries: Arc<WorldgenRegistries>, seed: i64, legacy_random_source: bool) -> Self {
+    /// For a dimension exactly as high as the noise settings.
+    pub fn new(registries: Arc<WorldgenRegistries>, seed: i64, settings: &NoiseGeneratorSettings) -> Self {
+        let noise = settings.noise;
+        Self::for_dimension(registries, seed, settings, noise.min_y, noise.height)
+    }
+
+    /// `RandomState.createForGenerator` for a dimension's `min_y` and `height`.
+    pub fn for_dimension(
+        registries: Arc<WorldgenRegistries>,
+        seed: i64,
+        settings: &NoiseGeneratorSettings,
+        min_y: i32,
+        height: i32,
+    ) -> Self {
+        let legacy_random_source = settings.legacy_random_source;
         let algorithm = if legacy_random_source {
             RandomAlgorithm::Legacy
         } else {
@@ -36,6 +54,11 @@ impl RandomState {
             legacy_random_source,
             random,
             registries,
+            anchors: GenerationContext {
+                min_y: min_y.max(settings.noise.min_y),
+                height: height.min(settings.noise.height),
+                sea_level: settings.sea_level,
+            },
             noise_instances: Mutex::default(),
             positional_randoms: Mutex::default(),
             compiler: Mutex::new(DensityCompiler::new()),
@@ -104,5 +127,13 @@ impl CompileEnv for RandomState {
 
     fn end_island_random(&self) -> LegacyRandom {
         LegacyRandom::new(self.seed)
+    }
+
+    fn vertical_anchors(&self) -> GenerationContext {
+        self.anchors
+    }
+
+    fn version(&self) -> McVersion {
+        self.registries.version()
     }
 }

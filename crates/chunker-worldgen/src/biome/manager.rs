@@ -26,20 +26,24 @@ fn fiddle(rval: i64) -> f64 {
     (uniform - 0.5) * 0.9
 }
 
+/// The random offset of a quart: `getFiddle` along x, y and z.
 #[inline]
-fn fiddled_distance(seed: i64, x: i32, y: i32, z: i32, dx: f64, dy: f64, dz: f64) -> f64 {
+pub(super) fn fiddle_vector(seed: i64, x: i32, y: i32, z: i32) -> [f64; 3] {
     let (x, y, z) = (x as i64, y as i64, z as i64);
-    let mut r = lcg_next(seed, x);
-    r = lcg_next(r, y);
-    r = lcg_next(r, z);
-    r = lcg_next(r, x);
-    r = lcg_next(r, y);
-    r = lcg_next(r, z);
+    let mut r = seed;
+    for c in [x, y, z, x, y, z] {
+        r = lcg_next(r, c);
+    }
     let fx = fiddle(r);
     r = lcg_next(r, seed);
     let fy = fiddle(r);
     r = lcg_next(r, seed);
-    let fz = fiddle(r);
+    [fx, fy, fiddle(r)]
+}
+
+#[inline]
+fn fiddled_distance(seed: i64, x: i32, y: i32, z: i32, dx: f64, dy: f64, dz: f64) -> f64 {
+    let [fx, fy, fz] = fiddle_vector(seed, x, y, z);
     let sq = |v: f64| v * v;
     sq(dz + fz) + sq(dy + fy) + sq(dx + fx)
 }

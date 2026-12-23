@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use chunker_data::McVersion;
 use chunker_data::blocks::{BlockState, Fluid};
 use serde_json::Value;
 
@@ -302,15 +303,27 @@ impl Spring {
             Fluid::Empty => "air",
         };
         let mut block_state = p.reg.blocks.vanilla_default(block);
-        if matches!(fluid, Fluid::FlowingWater | Fluid::FlowingLava) {
-            let props = state.get("properties");
+        let props = state.get("properties");
+        let property = |name: &str| props.and_then(|p| p.get(name)).and_then(Value::as_str);
+        if p.reg.version() >= McVersion::V26_4 {
+            // One fluid with `source` (default true) and `level`; a full flowing one is falling.
+            if property("source") == Some("false") {
+                let amount: i32 = property("level").map_or(Ok(8), str::parse)?;
+                let level = if amount >= 8 { 8 } else { 8 - amount };
+                block_state = p
+                    .reg
+                    .blocks
+                    .with_property(block_state, "level", &level.to_string())
+                    .context("liquid level")?;
+            }
+        } else if matches!(fluid, Fluid::FlowingWater | Fluid::FlowingLava) {
             let amount: i32 = props
                 .and_then(|p| p.get("level"))
                 .and_then(|v| v.as_str())
                 .map(|s| s.parse())
                 .transpose()?
                 .unwrap_or(8);
-            let falling = props.and_then(|p| p.get("falling")).and_then(|v| v.as_str()) == Some("true");
+            let falling = property("falling") == Some("true");
             let level = 8 - amount.min(8) + if falling { 8 } else { 0 };
             block_state = p
                 .reg

@@ -23,14 +23,15 @@ pub fn heightmap_update(
     heightmap::update(chunk, kind, x, y, z, state)
 }
 
-use crate::biome::BiomeId;
+use crate::biome::{BiomeId, BiomeResolver, ChunkBiomes};
 
-/// `ChunkStatus` of 26.3 (`terrain` replaced `noise`/`surface`/`carvers`).
+/// `ChunkStatus`; [`ChunkStatus::NoiseBiomes`] exists since 26.4.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ChunkStatus {
     Empty,
     StructureStarts,
     StructureReferences,
+    NoiseBiomes,
     Biomes,
     Terrain,
     Features,
@@ -41,10 +42,11 @@ pub enum ChunkStatus {
 }
 
 impl ChunkStatus {
-    pub const ALL: [ChunkStatus; 10] = [
+    pub const ALL: [ChunkStatus; 11] = [
         ChunkStatus::Empty,
         ChunkStatus::StructureStarts,
         ChunkStatus::StructureReferences,
+        ChunkStatus::NoiseBiomes,
         ChunkStatus::Biomes,
         ChunkStatus::Terrain,
         ChunkStatus::Features,
@@ -59,6 +61,7 @@ impl ChunkStatus {
             ChunkStatus::Empty => "minecraft:empty",
             ChunkStatus::StructureStarts => "minecraft:structure_starts",
             ChunkStatus::StructureReferences => "minecraft:structure_references",
+            ChunkStatus::NoiseBiomes => "minecraft:noise_biomes",
             ChunkStatus::Biomes => "minecraft:biomes",
             ChunkStatus::Terrain => "minecraft:terrain",
             ChunkStatus::Features => "minecraft:features",
@@ -93,7 +96,6 @@ pub struct Section {
     blocks: Option<Box<[BlockState; 4096]>>,
     uniform: BlockState,
     non_empty: u16,
-    pub biomes: [BiomeId; 64],
 }
 
 impl Section {
@@ -102,7 +104,6 @@ impl Section {
             blocks: None,
             uniform: BlockState::AIR,
             non_empty: 0,
-            biomes: [BiomeId(0); 64],
         }
     }
 
@@ -149,12 +150,6 @@ impl Section {
     pub fn uniform(&self) -> BlockState {
         self.uniform
     }
-
-    /// Biome at section-relative quart coordinates.
-    #[inline]
-    pub fn biome(&self, qx: usize, qy: usize, qz: usize) -> BiomeId {
-        self.biomes[(qy << 4) | (qz << 2) | qx]
-    }
 }
 
 pub struct ProtoChunk {
@@ -164,6 +159,10 @@ pub struct ProtoChunk {
     pub height: i32,
     pub status: ChunkStatus,
     pub sections: Vec<Section>,
+    pub biomes: ChunkBiomes,
+    /// `NoiseBiomeChunk` (26.4): the biomes before the zoom, kept until the chunk is decorated so that
+    /// its neighbours can blend with them.
+    pub noise_biomes: Option<BiomeResolver>,
     pub heightmaps: Heightmaps,
     /// `postProcessing`: packed `x | y << 4 | z << 8` offsets per section.
     pub post_processing: Vec<Vec<i16>>,
@@ -239,6 +238,8 @@ impl ProtoChunk {
             height,
             status: ChunkStatus::Empty,
             sections: (0..count).map(|_| Section::new()).collect(),
+            biomes: ChunkBiomes::Empty,
+            noise_biomes: None,
             heightmaps: Heightmaps::new(min_y, height),
             post_processing: vec![Vec::new(); count],
             structures_nbt: None,
@@ -355,29 +356,27 @@ impl ProtoChunk {
         }
     }
 
-    /// Biome at quart coordinates (absolute), clamped vertically like `ChunkAccess.getNoiseBiome`.
-    pub fn noise_biome(&self, qx: i32, qy: i32, qz: i32) -> BiomeId {
-        let min_q = self.min_y >> 2;
-        let max_q = min_q + (self.height >> 2) - 1;
-        let qy = qy.clamp(min_q, max_q);
-        let si = self.section_index(qy << 2);
-        self.sections[si].biome((qx & 3) as usize, (qy & 3) as usize, (qz & 3) as usize)
+    /// The stored biome of a block: its own one since 26.4, that of its 4x4x4 cell before.
+    pub fn stored_biome(&self, x: i32, y: i32, z: i32) -> BiomeId {
+        match &self.biomes {
+            ChunkBiomes::Blocks(b) => b.get(x, y, z),
+            _ => self.noise_biome(x >> 2, y >> 2, z >> 2),
+        }
     }
 
-    /// `fillBiomesFromNoise` from a chunk biome resolver.
-    pub fn fill_biomes(&mut self, resolver: &crate::biome::BiomeResolver) {
-        let min_qy = self.min_y >> 2;
-        for (si, section) in self.sections.iter_mut().enumerate() {
-            let base_qy = min_qy + (si as i32) * 4;
-            for x in 0..4 {
-                for y in 0..4 {
-                    for z in 0..4 {
-                        section.biomes[((y << 4) | (z << 2) | x) as usize] =
-                            resolver.get(resolver.min_qx + x, base_qy + y, resolver.min_qz + z);
-                    }
-                }
-            }
+    /// Biome of a block before the zoom of [`crate::biome::manager::BiomeManager`], by absolute quart
+    /// coordinates clamped vertically like `ChunkAccess.getNoiseBiome`. For chunks up to 26.3.
+    pub fn noise_biome(&self, qx: i32, qy: i32, qz: i32) -> BiomeId {
+        match &self.biomes {
+            ChunkBiomes::Quarts(r) => r.get(r.min_qx + (qx & 3), qy, r.min_qz + (qz & 3)),
+            ChunkBiomes::Blocks(b) => b.get(qx << 2, qy << 2, qz << 2),
+            ChunkBiomes::Empty => panic!("asking for biomes before the chunk has them"),
         }
+    }
+
+    /// `fillBiomesFromNoise` (up to 26.3).
+    pub fn fill_biomes(&mut self, resolver: &BiomeResolver) {
+        self.biomes = ChunkBiomes::Quarts(resolver.clone());
     }
 
     pub fn prime_heightmaps(&mut self, kinds: &[HeightmapKind]) {

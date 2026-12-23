@@ -98,6 +98,11 @@ impl Heightmaps {
         self.data[kind.index()].as_mut().expect("heightmap exists")[(x + z * 16) as usize] = height - min_y;
     }
 
+    /// `Heightmap.copyHeightmap`.
+    pub fn copy(&mut self, from: HeightmapKind, to: HeightmapKind) {
+        self.data[to.index()] = self.data[from.index()].clone();
+    }
+
     /// Raw `height - minY` values for serialization.
     pub fn raw(&self, kind: HeightmapKind) -> Option<&[i32; 256]> {
         self.data[kind.index()].as_deref()

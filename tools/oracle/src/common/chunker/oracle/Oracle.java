@@ -45,7 +45,7 @@ import net.minecraft.world.level.levelgen.synth.NormalNoise;
  * Reads commands from stdin, one per line:
  *   density <seed> <noise_settings> <function> <x> <y> <z>
  *   volume  <seed> <noise_settings> <function> <minX> <minY> <minZ> <sizeX> <sizeY> <sizeZ> [stepX stepY stepZ]
- * where <function> is a density function id or `router.<field>`.
+ * where <function> is a density function id, `router.<field>` or a definition as JSON without spaces.
  */
 public final class Oracle {
     static RegistryAccess.Frozen world;
@@ -114,7 +114,7 @@ public final class Oracle {
     static RandomState state(long seed, String settingsId) {
         return STATES.computeIfAbsent(seed + "|" + settingsId, k -> {
             HolderGetter<NormalNoise> noises = world.lookupOrThrow(Registries.NOISE);
-            return RandomState.create(noises, seed, settings(settingsId));
+            return Compat.randomState(noises, seed, settings(settingsId));
         });
     }
 
@@ -134,96 +134,6 @@ public final class Oracle {
         return net.minecraft.world.level.biome.MultiNoiseBiomeSource.createFromPreset(
             presets.getOrThrow(ResourceKey.create(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST, Identifier.withDefaultNamespace(name)))
         );
-    }
-
-    /** Runs the vanilla terrain step pieces on a fresh ProtoChunk (no structures, empty blender). */
-    static net.minecraft.world.level.chunk.ProtoChunk buildTerrain(long seed, String sourceName, String settingsId, int cx, int cz, String stage, int dimMinY, int dimHeight)
-        throws Exception {
-        return buildTerrain(seed, sourceName, settingsId, cx, cz, stage, dimMinY, dimHeight, null);
-    }
-
-    /** A non-null dimension adds the beardifier of the structures around the chunk. */
-    static net.minecraft.world.level.chunk.ProtoChunk buildTerrain(long seed, String sourceName, String settingsId, int cx, int cz, String stage, int dimMinY, int dimHeight,
-                                                                           String dimension) throws Exception {
-        NoiseGeneratorSettings ns = settings(settingsId);
-        RandomState rs = state(seed, settingsId);
-        var source = biomeSource(sourceName);
-        var pos = new net.minecraft.world.level.ChunkPos(cx, cz);
-        var heightAccessor = net.minecraft.world.level.LevelHeightAccessor.create(dimMinY, dimHeight);
-        var clamped = ns.noiseSettings().clampToHeightAccessor(heightAccessor);
-        int minY = dimMinY, height = dimHeight;
-        var containers = net.minecraft.world.level.chunk.PalettedContainerFactory.create(world);
-        var chunk = new net.minecraft.world.level.chunk.ProtoChunk(pos, net.minecraft.world.level.chunk.UpgradeData.EMPTY, heightAccessor, containers, null);
-        var pool = rs.acquireDensityBufferPool();
-        var climate = rs.createClimateSampler(SamplerContext.builder().enableCaches().useBufferArena(pool).build());
-        chunk.fillBiomesFromNoise(source.createResolverForChunk(climate, cx << 2, minY >> 2, cz << 2, 4, height >> 2, 4));
-        rs.releaseDensityBufferPool(pool);
-        chunk.setPersistedStatus(net.minecraft.world.level.chunk.status.ChunkStatus.BIOMES);
-
-        var gen = new net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator(source, Holder.direct(ns));
-        var pickerMethod = net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator.class.getDeclaredMethod("createFluidPicker", NoiseGeneratorSettings.class);
-        pickerMethod.setAccessible(true);
-        var picker = (net.minecraft.world.level.levelgen.Aquifer.FluidPicker) pickerMethod.invoke(null, ns);
-        var volume = new DensityVolume(16, clamped.height(), 16, pos.getMinBlockX(), clamped.minY(), pos.getMinBlockZ());
-        try (var noiseChunk = new net.minecraft.world.level.levelgen.NoiseChunk(
-            rs, dimension == null ? net.minecraft.world.level.levelgen.Beardifier.EMPTY
-                : Structures.beardifier(full, resources, seed, source, ns, rs, dimension, cx, cz, dimMinY, dimHeight), ns, picker, net.minecraft.world.level.levelgen.blending.Blender.empty(), volume)) {
-            var doFill = net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator.class.getDeclaredMethod(
-                "doFill", net.minecraft.world.level.levelgen.NoiseChunk.class, net.minecraft.world.level.chunk.ChunkAccess.class);
-            doFill.setAccessible(true);
-            doFill.invoke(gen, noiseChunk, chunk);
-            if (stage.equals("surface") || stage.equals("carvers")) {
-                var neighbors = new java.util.HashMap<Long, net.minecraft.world.level.chunk.ProtoChunk>();
-                for (int dz = -1; dz <= 1; dz++) {
-                    for (int dx = -1; dx <= 1; dx++) {
-                        if (dx == 0 && dz == 0) {
-                            neighbors.put(net.minecraft.world.level.ChunkPos.pack(cx, cz), chunk);
-                            continue;
-                        }
-                        var np = new net.minecraft.world.level.ChunkPos(cx + dx, cz + dz);
-                        var n = new net.minecraft.world.level.chunk.ProtoChunk(np, net.minecraft.world.level.chunk.UpgradeData.EMPTY, heightAccessor, containers, null);
-                        var npool = rs.acquireDensityBufferPool();
-                        var nclimate = rs.createClimateSampler(SamplerContext.builder().enableCaches().useBufferArena(npool).build());
-                        n.fillBiomesFromNoise(source.createResolverForChunk(nclimate, (cx + dx) << 2, minY >> 2, (cz + dz) << 2, 4, height >> 2, 4));
-                        rs.releaseDensityBufferPool(npool);
-                        n.setPersistedStatus(net.minecraft.world.level.chunk.status.ChunkStatus.BIOMES);
-                        neighbors.put(net.minecraft.world.level.ChunkPos.pack(cx + dx, cz + dz), n);
-                    }
-                }
-                var uncached = source.createUncachedResolver(rs);
-                net.minecraft.world.level.biome.BiomeResolver regionBiomes = (qx, qy, qz) -> {
-                    var c = neighbors.get(net.minecraft.world.level.ChunkPos.pack(qx >> 2, qz >> 2));
-                    return c != null ? c.getNoiseBiome(qx, qy, qz) : uncached.getNoiseBiome(qx, qy, qz);
-                };
-                var biomeManager = new net.minecraft.world.level.biome.BiomeManager(regionBiomes, net.minecraft.world.level.biome.BiomeManager.obfuscateSeed(seed));
-                java.util.Set<Holder<net.minecraft.world.level.biome.Biome>> possible = new java.util.HashSet<>();
-                for (var n : neighbors.values()) {
-                    n.collectBiomesInPalette(possible);
-                }
-                var genContext = new net.minecraft.world.level.levelgen.WorldGenerationContext(gen, chunk.getHeightAccessorForGeneration());
-                rs.surfaceSystem().buildSurface(rs, biomeManager, genContext, chunk, noiseChunk, ns.materialRule().value(), possible);
-                if (stage.equals("carvers")) {
-                    var carvers = net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator.class.getDeclaredMethod(
-                        "generateCarvers",
-                        net.minecraft.world.level.chunk.ChunkAccess.class,
-                        net.minecraft.world.level.levelgen.blending.Blender.class,
-                        net.minecraft.world.level.levelgen.NoiseChunk.class,
-                        RandomState.class,
-                        net.minecraft.world.level.biome.BiomeManager.class,
-                        net.minecraft.server.level.WorldGenRegion.class,
-                        net.minecraft.world.level.levelgen.material.rule.MaterialRule.class
-                    );
-                    carvers.setAccessible(true);
-                    carvers.invoke(gen, chunk, net.minecraft.world.level.levelgen.blending.Blender.empty(), noiseChunk, rs, biomeManager, null, ns.materialRule().value());
-                    net.minecraft.world.level.levelgen.Heightmap.primeHeightmaps(chunk, java.util.EnumSet.of(
-                        net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING,
-                        net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
-                        net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR,
-                        net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE));
-                }
-            }
-        }
-        return chunk;
     }
 
     static String describeChunk(net.minecraft.world.level.chunk.ProtoChunk chunk) {
@@ -277,6 +187,8 @@ public final class Oracle {
         return sb.toString();
     }
 
+    private static final Map<String, DensityFunction> INLINE = new ConcurrentHashMap<>();
+
     private static DensityFunction function(String settingsId, String name) {
         if (name.startsWith("router.")) {
             var router = settings(settingsId).noiseRouter();
@@ -291,6 +203,11 @@ public final class Oracle {
                 case "final_density" -> router.finalDensity();
                 default -> throw new IllegalArgumentException("unknown router field " + name);
             };
+        }
+        if (name.startsWith("{")) {
+            return INLINE.computeIfAbsent(name, json -> DensityFunction.CODEC
+                .parse(world.createSerializationContext(com.mojang.serialization.JsonOps.INSTANCE), com.google.gson.JsonParser.parseString(json))
+                .getOrThrow());
         }
         Holder<DensityFunction> holder = world.lookupOrThrow(Registries.DENSITY_FUNCTION)
             .getOrThrow(ResourceKey.create(Registries.DENSITY_FUNCTION, Identifier.parse(name)));
@@ -372,11 +289,22 @@ public final class Oracle {
                 rs.releaseDensityBufferPool(pool);
                 return sb.toString();
             }
+            case "blockbiomes": {
+                // blockbiomes <seed> <source> <noise_settings> <chunkX> <chunkZ> <dimMinY> <dimHeight>: the stored biomes of a
+                // chunk as run lengths, per section in palette index order (y, z, x). Quart cells in 26.3, blocks since 26.4.
+                return "ok " + Compat.storedBiomes(Long.parseLong(a[1]), a[2], a[3], Integer.parseInt(a[4]), Integer.parseInt(a[5]), Integer.parseInt(a[6]),
+                    Integer.parseInt(a[7]));
+            }
+            case "column": {
+                // column <seed> <source> <noise_settings> <x> <z> <dimMinY> <dimHeight>: `getBaseColumn`, bottom up: `s`olid, `.` air, `f`luid.
+                return "ok " + Compat.baseColumn(Long.parseLong(a[1]), a[2], a[3], Integer.parseInt(a[4]), Integer.parseInt(a[5]), Integer.parseInt(a[6]),
+                    Integer.parseInt(a[7]));
+            }
             case "terrain": {
                 // terrain <seed> <source> <noise_settings> <chunkX> <chunkZ> <stage:fill|surface> <dimMinY> <dimHeight>
                 long seed = Long.parseLong(a[1]);
                 // optional 10th argument: dimension id, adds the beardifier of the surrounding structures
-                var chunk = buildTerrain(seed, a[2], a[3], Integer.parseInt(a[4]), Integer.parseInt(a[5]), a[6], Integer.parseInt(a[7]), Integer.parseInt(a[8]),
+                var chunk = Compat.buildTerrain(seed, a[2], a[3], Integer.parseInt(a[4]), Integer.parseInt(a[5]), a[6], Integer.parseInt(a[7]), Integer.parseInt(a[8]),
                     a.length > 9 ? a[9] : null);
                 return "ok " + describeChunk(chunk);
             }
@@ -393,6 +321,8 @@ public final class Oracle {
             }
             case "blockflags": {
                 // One hex word per block state id, see BlockFlags in chunker-data.
+                var canBurn = net.minecraft.world.level.block.FireBlock.class.getDeclaredMethod("canBurn", net.minecraft.world.level.block.state.BlockState.class);
+                canBurn.setAccessible(true);
                 StringBuilder sb = new StringBuilder("ok");
                 var registry = net.minecraft.world.level.block.Block.BLOCK_STATE_REGISTRY;
                 for (int id = 0; id < registry.size(); id++) {
@@ -428,11 +358,8 @@ public final class Oracle {
                     if (state.isCollisionShapeFullBlock(empty, zero)) flags |= 1L << 36;
                     if (state.isRedstoneConductor(empty, zero)) flags |= 1L << 37;
                     if (state.isSuffocating(empty, zero)) flags |= 1L << 38;
-                    var ft = fluid.getType();
-                    long fluidType = ft == net.minecraft.world.level.material.Fluids.WATER ? 1 : ft == net.minecraft.world.level.material.Fluids.FLOWING_WATER ? 2
-                        : ft == net.minecraft.world.level.material.Fluids.LAVA ? 3 : ft == net.minecraft.world.level.material.Fluids.FLOWING_LAVA ? 4 : 0;
-                    flags |= fluidType << 39;
-                    if (!fluid.isEmpty() && fluid.getValue(net.minecraft.world.level.material.FlowingFluid.FALLING)) flags |= 1L << 42;
+                    flags |= (long) Compat.fluidType(fluid) << 39;
+                    if (Compat.isFalling(fluid)) flags |= 1L << 42;
                     if (state.getCollisionShape(empty, zero).isEmpty()) flags |= 1L << 43;
                     if (net.minecraft.world.level.block.Block.isFaceFull(state.getCollisionShape(empty, zero), net.minecraft.core.Direction.UP)) flags |= 1L << 44;
                     for (int d = 0; d < 6; d++) {
@@ -446,6 +373,8 @@ public final class Oracle {
                     if (state.getBlock() instanceof net.minecraft.world.level.block.SimpleWaterloggedBlock) flags |= 1L << 59;
                     if (net.minecraft.world.level.block.Block.isShapeFullBlock(state.getShape(empty, zero))) flags |= 1L << 60;
                     if (state.isFaceSturdy(empty, zero, net.minecraft.core.Direction.DOWN, net.minecraft.world.level.block.SupportType.CENTER)) flags |= 1L << 61;
+                    if ((boolean) canBurn.invoke(net.minecraft.world.level.block.Blocks.FIRE, state)) flags |= 1L << 62;
+                    if (state.isSignalSource()) flags |= 1L << 63;
                     flags |= (long) (fluid.getAmount() & 15) << 12;
                     flags |= (long) (state.getLightEmission() & 15) << 16;
                     flags |= (long) (state.getLightDampening() & 15) << 20;
@@ -457,6 +386,32 @@ public final class Oracle {
                 // structures <seed> <source> <noise_settings> <dimension> <chunkX> <chunkZ> <dimMinY> <dimHeight>
                 return "ok " + Structures.starts(full, resources, Long.parseLong(a[1]), biomeSource(a[2]), settings(a[3]), state(Long.parseLong(a[1]), a[3]),
                     a[4], Integer.parseInt(a[5]), Integer.parseInt(a[6]), Integer.parseInt(a[7]), Integer.parseInt(a[8]));
+            }
+            // hashset <+x,y,z | -x,y,z | p>...: a HashSet<BlockPos> after adds, removes and removals of the first element.
+            case "hashset": {
+                var set = new java.util.HashSet<net.minecraft.core.BlockPos>();
+                for (int i = 1; i < a.length; i++) {
+                    if (a[i].equals("p")) {
+                        var it = set.iterator();
+                        if (it.hasNext()) {
+                            it.next();
+                            it.remove();
+                        }
+                        continue;
+                    }
+                    String[] c = a[i].substring(1).split(",");
+                    var pos = new net.minecraft.core.BlockPos(Integer.parseInt(c[0]), Integer.parseInt(c[1]), Integer.parseInt(c[2]));
+                    if (a[i].charAt(0) == '+') {
+                        set.add(pos);
+                    } else {
+                        set.remove(pos);
+                    }
+                }
+                StringBuilder sb = new StringBuilder("ok");
+                for (var pos : set) {
+                    sb.append(' ').append(pos.getX()).append(',').append(pos.getY()).append(',').append(pos.getZ());
+                }
+                return sb.toString();
             }
             case "beardkernel": {
                 var f = net.minecraft.world.level.levelgen.Beardifier.class.getDeclaredField("BEARD_KERNEL");
@@ -514,6 +469,12 @@ public final class Oracle {
                 return "ok " + Features.entityTest(String.join(" ", java.util.Arrays.copyOfRange(a, 1, a.length)));
             case "featuresection":
                 return "ok " + Features.section(a);
+            case "chunknbt":
+                return "ok " + Features.chunkNbt(a);
+            case "updaterandom":
+                return "ok " + BlockUpdates.runRandom(a);
+            case "updateshape":
+                return "ok " + BlockUpdates.run(a);
             case "featureorder":
                 return "ok " + Features.order(a);
             case "blockentities": {
@@ -550,7 +511,8 @@ public final class Oracle {
             }
             case "blockshapes": {
                 // Per state, hex bits of shape tests on its collision face DOWN (as the block above a wall):
-                // 0 = WallBlock.TEST_SHAPE_POST covered, 1-4 = TEST_SHAPES_WALL north, east, south, west covered.
+                // 0 = WallBlock.TEST_SHAPE_POST covered, 1-4 = TEST_SHAPES_WALL north, east, south, west covered;
+                // 5-9 = the same for its outline shape (`#wall_side_shape_override`).
                 var post = (net.minecraft.world.phys.shapes.VoxelShape) staticField(net.minecraft.world.level.block.WallBlock.class, "TEST_SHAPE_POST");
                 @SuppressWarnings("unchecked")
                 var walls = (java.util.Map<net.minecraft.core.Direction, net.minecraft.world.phys.shapes.VoxelShape>) staticField(
@@ -561,14 +523,29 @@ public final class Oracle {
                 var registry = net.minecraft.world.level.block.Block.BLOCK_STATE_REGISTRY;
                 for (int id = 0; id < registry.size(); id++) {
                     var state = registry.byId(id);
-                    var face = state.getCollisionShape(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, net.minecraft.core.BlockPos.ZERO)
-                        .getFaceShape(net.minecraft.core.Direction.DOWN);
                     int bits = 0;
-                    if (!net.minecraft.world.phys.shapes.Shapes.joinIsNotEmpty(post, face, net.minecraft.world.phys.shapes.BooleanOp.ONLY_FIRST)) bits |= 1;
-                    for (int d = 0; d < 4; d++) {
-                        if (!net.minecraft.world.phys.shapes.Shapes.joinIsNotEmpty(walls.get(dirs[d]), face, net.minecraft.world.phys.shapes.BooleanOp.ONLY_FIRST)) bits |= 2 << d;
+                    for (int kind = 0; kind < 2; kind++) {
+                        var empty = net.minecraft.world.level.EmptyBlockGetter.INSTANCE;
+                        var zero = net.minecraft.core.BlockPos.ZERO;
+                        var face = (kind == 0 ? state.getCollisionShape(empty, zero) : state.getShape(empty, zero))
+                            .getFaceShape(net.minecraft.core.Direction.DOWN);
+                        if (!net.minecraft.world.phys.shapes.Shapes.joinIsNotEmpty(post, face, net.minecraft.world.phys.shapes.BooleanOp.ONLY_FIRST)) bits |= 1 << 5 * kind;
+                        for (int d = 0; d < 4; d++) {
+                            if (!net.minecraft.world.phys.shapes.Shapes.joinIsNotEmpty(walls.get(dirs[d]), face, net.minecraft.world.phys.shapes.BooleanOp.ONLY_FIRST)) bits |= 2 << d + 5 * kind;
+                        }
                     }
                     sb.append(' ').append(Integer.toHexString(bits));
+                }
+                return sb.toString();
+            }
+            case "blockinstruments": {
+                // block=NoteBlockInstrument of every block that is not a harp.
+                StringBuilder sb = new StringBuilder("ok");
+                for (var block : net.minecraft.core.registries.BuiltInRegistries.BLOCK) {
+                    String name = block.defaultBlockState().instrument().getSerializedName();
+                    if (!name.equals("harp")) {
+                        sb.append(' ').append(net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(block).getPath()).append('=').append(name);
+                    }
                 }
                 return sb.toString();
             }

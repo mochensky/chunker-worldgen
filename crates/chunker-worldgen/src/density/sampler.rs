@@ -1,4 +1,4 @@
-//! Compiled density samplers (`DensitySampler` implementations of 26.3).
+//! Compiled density samplers (`DensitySampler` implementations).
 //!
 //! Each variant ports one vanilla sampler class with both `sampleValue` and `sampleVolume`.
 //! Operation order and float/double promotions follow the Java source exactly.
@@ -6,7 +6,9 @@
 use std::sync::Arc;
 
 use super::context::SamplerContext;
+use super::domain_warp::DomainWarp;
 use super::spline::CompiledSpline;
+use super::upscale::Upscale;
 use super::{Axis, DensityVolume, DistanceMetric, RoundKind};
 use crate::math::{
     clamp_f32, cube_f32, floor_div, floor_f32, floor_mod, lerp_f32, lerp3_f32, max_f32, min_f32, signum_f32,
@@ -116,6 +118,8 @@ pub enum Sampler {
     Spline {
         spline: CompiledSpline,
         coordinates: Vec<SamplerRef>,
+        /// 26.4's `CubicSpline.sample`.
+        v2: bool,
     },
     Lerp(SamplerRef, SamplerRef, SamplerRef),
     LerpConstFirst(SamplerRef, f32, SamplerRef),
@@ -127,6 +131,9 @@ pub enum Sampler {
         max: f32,
         in_range: SamplerRef,
         out_of_range: SamplerRef,
+        /// Since 26.4 a volume samples only the branches it needs, after the input. The values are the
+        /// same, but what the sampler caches hold afterwards is not.
+        lazy: bool,
     },
     RangeChoiceConst {
         input: SamplerRef,
@@ -139,12 +146,14 @@ pub enum Sampler {
         input: SamplerRef,
         thresholds: Vec<f32>,
         samplers: Vec<SamplerRef>,
+        lazy: bool,
     },
     IntervalSelectSingle {
         input: SamplerRef,
         threshold: f32,
         if_below: SamplerRef,
         if_above: SamplerRef,
+        lazy: bool,
     },
     Caching {
         id: usize,
@@ -158,6 +167,10 @@ pub enum Sampler {
         inv_xz: f32,
         inv_y: f32,
     },
+    Upscale(Upscale),
+    DomainWarp(DomainWarp),
+    /// `DomainWarpFunction.ConstOffsetSampler`.
+    Offset(SamplerRef, [i32; 3]),
     SliceX(SamplerRef, i32),
     SliceY(SamplerRef, i32),
     SliceZ(SamplerRef, i32),
@@ -344,7 +357,11 @@ impl Sampler {
             }
             S::PowConstBase(b, e) => jpow(*b, e.sample_value(ctx, x, y, z) as f64),
             S::PowConstExponent(b, e) => jpow(b.sample_value(ctx, x, y, z) as f64, *e),
-            S::Spline { spline, coordinates } => {
+            S::Spline {
+                spline,
+                coordinates,
+                v2,
+            } => {
                 // `PointSplineInput`: lazily sampled, cached per coordinate (NaN = not cached).
                 let mut cache = [f32::NAN; 16];
                 let mut big: Vec<f32> = if coordinates.len() > 16 {
@@ -352,7 +369,7 @@ impl Sampler {
                 } else {
                     Vec::new()
                 };
-                spline.sample(&mut |i| {
+                spline.sample(*v2, &mut |i| {
                     let slot = if coordinates.len() > 16 {
                         &mut big[i]
                     } else {
@@ -405,6 +422,7 @@ impl Sampler {
                 max,
                 in_range,
                 out_of_range,
+                ..
             } => {
                 let v = input.sample_value(ctx, x, y, z);
                 if v >= *min && v < *max {
@@ -431,6 +449,7 @@ impl Sampler {
                 input,
                 thresholds,
                 samplers,
+                ..
             } => {
                 let v = input.sample_value(ctx, x, y, z);
                 samplers[select_index(thresholds, samplers.len(), v)].sample_value(ctx, x, y, z)
@@ -440,6 +459,7 @@ impl Sampler {
                 threshold,
                 if_below,
                 if_above,
+                ..
             } => {
                 let v = input.sample_value(ctx, x, y, z);
                 if v < *threshold {
@@ -482,6 +502,9 @@ impl Sampler {
                 ctx.release(buf);
                 v
             }
+            S::Upscale(u) => u.sample_value(ctx, x, y, z),
+            S::DomainWarp(w) => w.sample_value(ctx, x, y, z),
+            S::Offset(i, [ox, oy, oz]) => i.sample_value(ctx, x + ox, y + oy, z + oz),
             S::SliceX(i, sx) => i.sample_value(ctx, *sx, y, z),
             S::SliceY(i, sy) => i.sample_value(ctx, x, *sy, z),
             S::SliceZ(i, sz) => i.sample_value(ctx, x, y, *sz),
@@ -755,11 +778,15 @@ impl Sampler {
                 let e = *e;
                 map_in_place(ctx, b, out, vol, |v| jpow(v as f64, e))
             }
-            S::Spline { spline, coordinates } => {
+            S::Spline {
+                spline,
+                coordinates,
+                v2,
+            } => {
                 // `BufferSplineInput`: each coordinate is sampled over the whole volume on first use.
                 let mut buffers: Vec<Option<Vec<f32>>> = (0..coordinates.len()).map(|_| None).collect();
-                for i in 0..vol.size() {
-                    let v = spline.sample(&mut |c| {
+                let mut sample = |i: usize| {
+                    out[i] = spline.sample(*v2, &mut |c| {
                         if buffers[c].is_none() {
                             let mut b = ctx.acquire(vol.size());
                             coordinates[c].sample_volume(ctx, &mut b, vol);
@@ -767,7 +794,11 @@ impl Sampler {
                         }
                         buffers[c].as_ref().unwrap()[i]
                     });
-                    out[i] = v;
+                };
+                if *v2 {
+                    for_each_index_v2(vol, sample);
+                } else {
+                    (0..vol.size()).for_each(&mut sample);
                 }
                 for b in buffers.into_iter().flatten() {
                     ctx.release(b);
@@ -834,7 +865,18 @@ impl Sampler {
                 max,
                 in_range,
                 out_of_range,
+                lazy,
             } => {
+                if *lazy {
+                    return choose_lazily(
+                        ctx,
+                        input,
+                        &|v| !(v >= *min && v < *max) as usize,
+                        &|i| if i == 0 { in_range } else { out_of_range },
+                        out,
+                        vol,
+                    );
+                }
                 in_range.sample_volume(ctx, out, vol);
                 let mut ib = ctx.acquire(vol.size());
                 input.sample_volume(ctx, &mut ib, vol);
@@ -863,7 +905,18 @@ impl Sampler {
                 input,
                 thresholds,
                 samplers,
+                lazy,
             } => {
+                if *lazy {
+                    return choose_lazily(
+                        ctx,
+                        input,
+                        &|v| select_index(thresholds, samplers.len(), v),
+                        &|i| &samplers[i],
+                        out,
+                        vol,
+                    );
+                }
                 input.sample_volume(ctx, out, vol);
                 let mut bufs = Vec::with_capacity(samplers.len());
                 for s in samplers {
@@ -884,7 +937,18 @@ impl Sampler {
                 threshold,
                 if_below,
                 if_above,
+                lazy,
             } => {
+                if *lazy {
+                    return choose_lazily(
+                        ctx,
+                        input,
+                        &|v| !(v < *threshold) as usize,
+                        &|i| if i == 0 { if_below } else { if_above },
+                        out,
+                        vol,
+                    );
+                }
                 input.sample_volume(ctx, out, vol);
                 let mut bb = ctx.acquire(vol.size());
                 if_below.sample_volume(ctx, &mut bb, vol);
@@ -936,6 +1000,17 @@ impl Sampler {
                     }
                     ctx.release(bb);
                 }
+            }
+            S::Upscale(u) => u.sample_volume(ctx, out, vol),
+            S::DomainWarp(w) => w.sample_volume(ctx, out, vol),
+            S::Offset(i, [ox, oy, oz]) => {
+                let moved = DensityVolume {
+                    min_x: vol.min_x + ox,
+                    min_y: vol.min_y + oy,
+                    min_z: vol.min_z + oz,
+                    ..*vol
+                };
+                i.sample_volume(ctx, out, &moved);
             }
             S::SliceX(i, sx) => {
                 if vol.size_x == 1 && vol.min_x == *sx {
@@ -1179,6 +1254,54 @@ fn select_index(thresholds: &[f32], count: usize, input: f32) -> usize {
         }
     }
     count - 1
+}
+
+/// Visits the buffer in the order of 26.4's buffers (x, then z, then y).
+#[inline(always)]
+fn for_each_index_v2(vol: &DensityVolume, mut f: impl FnMut(usize)) {
+    for x in 0..vol.size_x {
+        for z in 0..vol.size_z {
+            let start = vol.index(x, 0, z);
+            (start..start + vol.size_y as usize).for_each(&mut f);
+        }
+    }
+}
+
+/// Volume sampling of `range_choice` and `interval_select` since 26.4: the input first, then each
+/// branch when a position first needs it.
+fn choose_lazily<'a>(
+    ctx: &mut SamplerContext,
+    input: &Sampler,
+    select: &dyn Fn(f32) -> usize,
+    branch: &dyn Fn(usize) -> &'a SamplerRef,
+    out: &mut [f32],
+    vol: &DensityVolume,
+) {
+    let mut ib = ctx.acquire(vol.size());
+    input.sample_volume(ctx, &mut ib, vol);
+    let first = select(ib[0]);
+    branch(first).sample_volume(ctx, out, vol);
+    let mut others: Vec<(usize, Vec<f32>)> = Vec::new();
+    for_each_index_v2(vol, |i| {
+        let chosen = select(ib[i]);
+        if chosen == first {
+            return;
+        }
+        let at = match others.iter().position(|(b, _)| *b == chosen) {
+            Some(at) => at,
+            None => {
+                let mut buf = ctx.acquire(vol.size());
+                branch(chosen).sample_volume(ctx, &mut buf, vol);
+                others.push((chosen, buf));
+                others.len() - 1
+            }
+        };
+        out[i] = others[at].1[i];
+    });
+    for (_, buf) in others {
+        ctx.release(buf);
+    }
+    ctx.release(ib);
 }
 
 #[inline(always)]

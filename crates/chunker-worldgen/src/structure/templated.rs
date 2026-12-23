@@ -1,7 +1,7 @@
 //! `TemplateStructurePiece` structures: shipwrecks, igloos, ocean ruins, ruined portals, nether fossils.
 
-use chunker_data::Identifier;
 use chunker_data::blocks::BlockState;
+use chunker_data::{Identifier, McVersion};
 use chunker_nbt::Compound;
 
 use super::build::PieceCtx;
@@ -584,30 +584,36 @@ fn find_suitable_y(
         (bbox.min_x, bbox.max_z),
         (bbox.max_x, bbox.max_z),
     ];
-    let columns: Vec<(i32, Vec<BlockState>)> = corners.iter().map(|&(x, z)| ctx.base_column(x, z)).collect();
-    let kind = if placement == "on_ocean_floor" {
-        HeightmapKind::OceanFloorWg
-    } else {
-        HeightmapKind::WorldSurfaceWg
-    };
-    let env = &ctx.terrain.noise.env;
-    let mut projected = new_y;
-    while projected > min_y {
-        let mut solid = 0;
-        for (cmin, col) in &columns {
-            let i = projected - cmin;
-            let state = if i >= 0 && (i as usize) < col.len() {
-                col[i as usize]
-            } else {
-                BlockState::AIR
-            };
-            if crate::chunk::is_opaque_in(env, kind, state) {
-                solid += 1;
-                if solid == 3 {
-                    return projected;
-                }
+    let on_ocean_floor = placement == "on_ocean_floor";
+    let occupied: Vec<Box<dyn Fn(i32) -> bool>> = corners
+        .iter()
+        .map(|&(x, z)| -> Box<dyn Fn(i32) -> bool> {
+            if ctx.version() >= McVersion::V26_4 {
+                let column = ctx.noise_column(x, z);
+                return if on_ocean_floor {
+                    Box::new(move |y| column.is_solid(y))
+                } else {
+                    Box::new(move |y| !column.is_empty(y))
+                };
             }
-        }
+            let (column_min, column) = ctx.base_column(x, z);
+            let kind = if on_ocean_floor {
+                HeightmapKind::OceanFloorWg
+            } else {
+                HeightmapKind::WorldSurfaceWg
+            };
+            let env = ctx.terrain.noise.env.clone();
+            Box::new(move |y| {
+                let state = usize::try_from(y - column_min)
+                    .ok()
+                    .and_then(|i| column.get(i).copied())
+                    .unwrap_or(BlockState::AIR);
+                crate::chunk::is_opaque_in(&env, kind, state)
+            })
+        })
+        .collect();
+    let mut projected = new_y;
+    while projected > min_y && occupied.iter().filter(|o| o(projected)).count() < 3 {
         projected -= 1;
     }
     projected
@@ -625,25 +631,35 @@ pub fn nether_fossil<'c>(
     let sea_level = ctx.sea_level();
     let gen_ctx = ctx.terrain.generation_context_for(ctx.min_y, ctx.height);
     let mut y = height.sample(&mut ctx.random, &gen_ctx);
-    let (cmin, column) = ctx.base_column(x, z);
-    let blocks = &ctx.terrain.noise.env.blocks;
-    let soul_sand = blocks.block_by_name(&mc("soul_sand"));
-    let at = |y: i32| -> BlockState {
-        let i = y - cmin;
-        if i >= 0 && (i as usize) < column.len() {
-            column[i as usize]
-        } else {
-            BlockState::AIR
+    if ctx.version() >= McVersion::V26_4 {
+        let column = ctx.noise_column(x, z);
+        while y > sea_level {
+            y -= 1;
+            if column.is_empty(y + 1) && column.is_solid(y) {
+                break;
+            }
         }
-    };
-    while y > sea_level {
-        let current = at(y);
-        y -= 1;
-        let below = at(y);
-        if blocks.flags(current).is_air()
-            && (Some(blocks.block_of(below)) == soul_sand || blocks.flags(below).is_sturdy_up())
-        {
-            break;
+    } else {
+        let (cmin, column) = ctx.base_column(x, z);
+        let blocks = &ctx.terrain.noise.env.blocks;
+        let soul_sand = blocks.block_by_name(&mc("soul_sand"));
+        let at = |y: i32| -> BlockState {
+            let i = y - cmin;
+            if i >= 0 && (i as usize) < column.len() {
+                column[i as usize]
+            } else {
+                BlockState::AIR
+            }
+        };
+        while y > sea_level {
+            let current = at(y);
+            y -= 1;
+            let below = at(y);
+            if blocks.flags(current).is_air()
+                && (Some(blocks.block_of(below)) == soul_sand || blocks.flags(below).is_sturdy_up())
+            {
+                break;
+            }
         }
     }
     if y <= sea_level {

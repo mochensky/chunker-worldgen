@@ -206,8 +206,9 @@ pub enum CompiledSpline {
 }
 
 impl CompiledSpline {
-    /// `CubicSpline.Multipoint.sample`, `coord(i)` returns the value of coordinate `i`.
-    pub fn sample(&self, coord: &mut dyn FnMut(usize) -> f32) -> f32 {
+    /// `CubicSpline.Multipoint.sample`, `coord(i)` returns the value of coordinate `i`. `v2` is the
+    /// 26.4 form, which differs on NaN and for inputs exactly on the first location.
+    pub fn sample(&self, v2: bool, coord: &mut dyn FnMut(usize) -> f32) -> f32 {
         match self {
             CompiledSpline::Constant(v) => *v,
             CompiledSpline::Multipoint {
@@ -217,14 +218,23 @@ impl CompiledSpline {
                 derivatives,
             } => {
                 let input = coord(*coordinate);
+                if v2 && input.is_nan() {
+                    return f32::NAN;
+                }
                 let start =
                     crate::math::binary_search(0, locations.len() as i32, |i| input < locations[i as usize])
                         - 1;
                 let last = locations.len() - 1;
-                if start < 0 {
-                    linear_extend(input, locations, values[0].sample(coord), derivatives, 0)
+                if start < 0 || (v2 && input == locations[0]) {
+                    linear_extend(input, locations, values[0].sample(v2, coord), derivatives, 0)
                 } else if start as usize == last {
-                    linear_extend(input, locations, values[last].sample(coord), derivatives, last)
+                    linear_extend(
+                        input,
+                        locations,
+                        values[last].sample(v2, coord),
+                        derivatives,
+                        last,
+                    )
                 } else {
                     let s = start as usize;
                     let x1 = locations[s];
@@ -232,8 +242,8 @@ impl CompiledSpline {
                     let t = (input - x1) / (x2 - x1);
                     let d1 = derivatives[s];
                     let d2 = derivatives[s + 1];
-                    let y1 = values[s].sample(coord);
-                    let y2 = values[s + 1].sample(coord);
+                    let y1 = values[s].sample(v2, coord);
+                    let y2 = values[s + 1].sample(v2, coord);
                     let a = d1 * (x2 - x1) - (y2 - y1);
                     let b = -d2 * (x2 - x1) + (y2 - y1);
                     lerp_f32(t, y1, y2) + t * (1.0 - t) * lerp_f32(t, a, b)

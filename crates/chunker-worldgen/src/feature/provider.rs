@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
+use chunker_data::McVersion;
 use chunker_data::blocks::{BlockId, BlockState};
 use serde_json::Value;
 
@@ -194,6 +195,12 @@ impl StateProvider {
             } => {
                 let state = source.get(region, random, pos);
                 if !blocks.has_property(state, property) {
+                    return Some(state);
+                }
+                if region.env.version >= McVersion::V26_4
+                    && (values.min_inclusive()..=values.max_inclusive())
+                        .any(|v| blocks.with_property(state, property, &v.to_string()).is_none())
+                {
                     return Some(state);
                 }
                 let v = values.sample(random);

@@ -3,6 +3,7 @@
 pub mod aquifer;
 pub mod beardifier;
 pub mod carver;
+pub mod column;
 pub mod material;
 pub mod noise;
 pub mod profile;
@@ -10,22 +11,27 @@ pub mod profile;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use chunker_data::Identifier;
 use chunker_data::blocks::BlockId;
+use chunker_data::{Identifier, McVersion};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 
 use crate::biome::manager::BiomeManager;
-use crate::biome::{BiomeId, BiomeRegistry, BiomeResolver, BiomeSource, ClimateSampler};
+use crate::biome::{
+    BiomeId, BiomeRegistry, BiomeResolver, BiomeSource, BlockBiomes, ChunkBiomes, ClimateSampler,
+};
 use crate::block_set::StateSet;
 use crate::chunk::{BlockEnv, HeightmapKind, ProtoChunk};
 use crate::density::SamplerContext;
+use crate::density::sampler::SamplerRef;
+use crate::math::Trig;
 use crate::random::{AnyRandom, LegacyRandom, WorldgenRandom};
 use crate::random_state::RandomState;
 use crate::registry::WorldgenRegistries;
 use crate::settings::NoiseGeneratorSettings;
 use carver::{Carver, CarvingMask};
-use material::{GenerationContext, MaterialParser, MaterialSystem, SurfaceInputs};
+use column::NoiseColumns;
+use material::{FillInputs, GenerationContext, MaterialParser, MaterialSystem, SurfaceInputs};
 use noise::NoiseTerrain;
 
 /// Biomes of the chunks around the one being generated (`WorldGenRegion` at `BIOMES` status).
@@ -51,6 +57,7 @@ impl NeighborBiomes<'_> {
 
 /// Everything needed to run the terrain step for one dimension.
 pub struct TerrainGenerator {
+    pub version: McVersion,
     pub settings: Arc<NoiseGeneratorSettings>,
     pub state: Arc<RandomState>,
     pub noise: NoiseTerrain,
@@ -108,6 +115,7 @@ impl TerrainGenerator {
         }
         let blocks = &reg.blocks;
         Ok(Self {
+            version: reg.version(),
             biome_manager: BiomeManager::new(state.seed),
             uncarvable: (*reg.block_tag(&Identifier::vanilla("uncarvable"))?).clone(),
             grass: blocks.block_of(blocks.vanilla_default("grass_block")),
@@ -150,8 +158,70 @@ impl TerrainGenerator {
             .resolve_chunk(&self.climate, &mut ctx, chunk_x, chunk_z, min_y, height)
     }
 
+    /// The `biomes` step: stores the chunk's own biomes, zoomed to blocks since 26.4.
+    pub fn fill_biomes(&self, chunk: &mut ProtoChunk, neighbors: &NeighborBiomes) {
+        chunk.biomes = if self.version >= McVersion::V26_4 {
+            chunk.noise_biomes = Some(neighbors.chunks[4].clone());
+            ChunkBiomes::Blocks(BlockBiomes::zoom(&self.biome_manager, neighbors.chunks))
+        } else {
+            ChunkBiomes::Quarts(neighbors.chunks[4].clone())
+        };
+    }
+
     /// `NoiseBasedChunkGenerator.buildTerrain` + heightmap priming of `ChunkStatusTasks.buildTerrain`.
+    /// The chunk needs its biomes ([`TerrainGenerator::fill_biomes`]).
     pub fn build_terrain(&self, chunk: &mut ProtoChunk, neighbors: &NeighborBiomes) {
+        if self.version >= McVersion::V26_4 {
+            self.build_columns(chunk, neighbors.beardifier.clone(), true);
+        } else {
+            self.build_steps(chunk, neighbors);
+        }
+    }
+
+    /// The terrain step of 26.4: carving mask, then `ChunkTerrainBuilder`. `carve` leaves the carvers
+    /// out when false (tests).
+    pub fn build_columns(&self, chunk: &mut ProtoChunk, beardifier: Option<SamplerRef>, carve: bool) {
+        let t = profile::Timer::start();
+        if let Some(mut nc) = self
+            .noise
+            .noise_chunk(chunk.x, chunk.z, chunk.min_y, chunk.height, beardifier)
+        {
+            let t = t.lap(profile::Phase::NoiseSetup);
+            let columns = NoiseColumns::new(&self.noise, &mut nc);
+            let t = t.lap(profile::Phase::Fill);
+            let anchors = self.state.anchors;
+            let mask = carve.then(|| {
+                let min_y = anchors.min_y.max(chunk.min_y);
+                let max_y = (anchors.min_y + anchors.height - 1).min(chunk.max_y());
+                self.carving_mask(chunk.x, chunk.z, min_y, max_y, anchors)
+            });
+            let t = t.lap(profile::Phase::Carvers);
+            self.material.fill_chunk(
+                chunk,
+                &mut nc,
+                &columns,
+                FillInputs {
+                    anchors,
+                    mask: mask.as_ref().filter(|m| !m.is_empty()),
+                    uncarvable: &self.uncarvable,
+                },
+            );
+            columns.release(&mut nc);
+            t.lap(profile::Phase::Surface);
+        }
+        let t = profile::Timer::start();
+        chunk.prime_heightmaps(&HeightmapKind::FINAL);
+        chunk
+            .heightmaps
+            .copy(HeightmapKind::WorldSurface, HeightmapKind::WorldSurfaceWg);
+        chunk
+            .heightmaps
+            .copy(HeightmapKind::OceanFloor, HeightmapKind::OceanFloorWg);
+        t.lap(profile::Phase::Heightmaps);
+    }
+
+    /// The terrain step up to 26.3: `doFill`, `buildSurface`, `generateCarvers`.
+    fn build_steps(&self, chunk: &mut ProtoChunk, neighbors: &NeighborBiomes) {
         let t = profile::Timer::start();
         let Some(mut nc) = self.noise.noise_chunk(
             chunk.x,
@@ -211,14 +281,31 @@ impl TerrainGenerator {
         nc: &mut noise::NoiseChunk,
         gen_ctx: GenerationContext,
     ) {
+        let max_y = gen_ctx.min_y + gen_ctx.height - 1;
+        let mask = self.carving_mask(chunk.x, chunk.z, gen_ctx.min_y, max_y, gen_ctx);
+        if !mask.is_empty() {
+            self.apply_carving_mask(chunk, &mask, nc, gen_ctx, &mut SamplerContext::uncached());
+        }
+    }
+
+    /// Everything the carvers of the chunks around cut out of this one, between the given heights
+    /// without the protected blocks at the bottom and the top.
+    fn carving_mask(
+        &self,
+        chunk_x: i32,
+        chunk_z: i32,
+        min_y: i32,
+        max_y: i32,
+        gen_ctx: GenerationContext,
+    ) -> CarvingMask {
+        let trig = Trig::of(self.version);
         let mut random = WorldgenRandom::new(AnyRandom::Legacy(LegacyRandom::new(0)));
-        let max_y = gen_ctx.min_y + gen_ctx.height - 1 - 7;
-        let mut mask = CarvingMask::new(gen_ctx.min_y + 1, max_y);
+        let mut mask = CarvingMask::new(min_y + 1, max_y - 7);
         let mut uncached = SamplerContext::uncached();
         for dx in -8..=8 {
             for dz in -8..=8 {
-                let sx = chunk.x + dx;
-                let sz = chunk.z + dz;
+                let sx = chunk_x + dx;
+                let sz = chunk_z + dz;
                 let biome = self.carver_biomes.get_or_insert((sx, sz), || {
                     self.biome_source.noise_biome(
                         &self.climate,
@@ -231,15 +318,12 @@ impl TerrainGenerator {
                 for (index, carver) in self.carvers_by_biome[biome.0 as usize].iter().enumerate() {
                     random.set_large_feature_seed(self.state.seed.wrapping_add(index as i64), sx, sz);
                     if carver.is_start_chunk(&mut random) {
-                        carver.carve(&gen_ctx, &mut random, chunk.x, chunk.z, sx, sz, &mut mask);
+                        carver.carve(trig, &gen_ctx, &mut random, chunk_x, chunk_z, sx, sz, &mut mask);
                     }
                 }
             }
         }
-        if mask.is_empty() {
-            return;
-        }
-        self.apply_carving_mask(chunk, &mask, nc, gen_ctx, &mut uncached);
+        mask
     }
 
     fn apply_carving_mask(

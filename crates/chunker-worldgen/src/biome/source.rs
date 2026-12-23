@@ -95,7 +95,9 @@ impl BoxResolver {
     }
 }
 
-/// Biomes of one chunk at quart resolution, as produced by `fillBiomesFromNoise`.
+/// Biomes of one chunk at quart resolution, as produced by `fillBiomesFromNoise` (the `noise_biomes`
+/// of 26.4).
+#[derive(Clone)]
 pub struct BiomeResolver {
     pub min_qx: i32,
     pub min_qy: i32,
@@ -320,7 +322,7 @@ impl BiomeSource {
                         _ => bail!("invalid preset"),
                     };
                     let raw = match Identifier::parse(&preset_id).context("bad preset")?.as_str() {
-                        "minecraft:overworld" => overworld_parameters(),
+                        "minecraft:overworld" => overworld_parameters(reg.version()),
                         "minecraft:nether" => nether_parameters(),
                         other => bail!("Unknown preset: {other}"),
                     };
@@ -340,7 +342,7 @@ impl BiomeSource {
                         })
                         .collect::<Result<_>>()?
                 };
-                BiomeSource::MultiNoise(Arc::new(ParameterList::new(values)))
+                BiomeSource::MultiNoise(Arc::new(ParameterList::new(reg.version(), values)))
             }
             "the_end" => {
                 let b = |p: &str| biomes.require(&Identifier::vanilla(p));

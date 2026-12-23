@@ -1,7 +1,7 @@
 //! Shared helpers for tests that compare against vanilla.
 //!
-//! They need `cargo xtask vanilla` (server jar in `vanilla/26.3/`) and, for oracle tests,
-//! `cargo xtask oracle` (compiled Java oracle in `tools/oracle/build`). Missing prerequisites make
+//! They need `cargo xtask vanilla --version V` (server jar in `vanilla/V/`) and, for oracle tests,
+//! `cargo xtask oracle --version V` (compiled Java oracle in `tools/oracle/build/V`). Missing prerequisites make
 //! the tests print a notice and pass, so `cargo test` stays usable on machines without Java.
 
 #![allow(dead_code)]
@@ -13,7 +13,36 @@ use std::sync::Arc;
 
 use chunker_data::blocks::BlockRegistry;
 use chunker_data::{DataPacks, McVersion, PackSource};
+use chunker_worldgen::density::DensityVolume;
 use chunker_worldgen::registry::WorldgenRegistries;
+
+/// Declares a test that runs once per generator (`name::v26_3`, `name::v26_4`); hotfixes share the
+/// generator of their release.
+#[allow(unused_macros)]
+macro_rules! per_version {
+    ($($(#[$meta:meta])* fn $name:ident($version:ident) $body:block)*) => {$(
+        mod $name {
+            #[allow(unused_imports)]
+            use super::*;
+
+            fn run($version: chunker_data::McVersion) $body
+
+            #[test]
+            $(#[$meta])*
+            fn v26_3() {
+                run(chunker_data::McVersion::V26_3);
+            }
+
+            #[test]
+            $(#[$meta])*
+            fn v26_4() {
+                run(chunker_data::McVersion::V26_4);
+            }
+        }
+    )*};
+}
+#[allow(unused_imports)]
+pub(crate) use per_version;
 
 /// How many oracle JVMs may run at once in one test binary (`CHUNKER_ORACLES`, default 2). Each
 /// JVM loads the whole server, so many in parallel exhaust the RAM of an ordinary machine.
@@ -51,17 +80,20 @@ pub fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-pub fn vanilla_registries() -> Option<Arc<WorldgenRegistries>> {
-    let jar = workspace_root().join("vanilla/26.3/server-26.3.jar");
+pub fn vanilla_registries(version: McVersion) -> Option<Arc<WorldgenRegistries>> {
+    let jar = workspace_root().join(format!("vanilla/{version}/server-{version}.jar"));
     if !jar.exists() {
-        eprintln!("skipping: {} missing (run `cargo xtask vanilla`)", jar.display());
+        eprintln!(
+            "skipping: {} missing (run `cargo xtask vanilla --version {version}`)",
+            jar.display()
+        );
         return None;
     }
     let mut packs = DataPacks::new();
     packs.push(PackSource::zip_file(&jar).expect("open server jar"));
     Some(Arc::new(WorldgenRegistries::new(
         packs,
-        BlockRegistry::for_version(McVersion::V26_3),
+        BlockRegistry::for_version(version),
     )))
 }
 
@@ -72,17 +104,17 @@ pub struct Oracle {
 }
 
 impl Oracle {
-    pub fn start() -> Option<Oracle> {
+    pub fn start(version: McVersion) -> Option<Oracle> {
         let root = workspace_root();
-        let build = root.join("tools/oracle/build");
+        let build = root.join(format!("tools/oracle/build/{version}"));
         let cp_file = build.join("classpath.txt");
         let Ok(cp) = std::fs::read_to_string(&cp_file) else {
-            eprintln!("skipping: oracle not built (run `cargo xtask oracle`)");
+            eprintln!("skipping: oracle not built (run `cargo xtask oracle --version {version}`)");
             return None;
         };
         let sep = if cfg!(windows) { ";" } else { ":" };
         let classpath = format!("{}{sep}{}", build.display(), cp.trim());
-        let work = root.join("target/oracle-work");
+        let work = root.join(format!("target/oracle-work/{version}"));
         std::fs::create_dir_all(&work).ok()?;
         // One stderr file per oracle process (the JVM's own crash reports end up there).
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -163,6 +195,21 @@ pub fn java_hash(values: &[f32]) -> i64 {
         hash = hash.wrapping_mul(31).wrapping_add(v.to_bits() as i32 as i64);
     }
     hash
+}
+
+/// A volume buffer in the index order of that version: 26.4 swapped x and z.
+pub fn vanilla_order(version: McVersion, vol: &DensityVolume, values: &[f32]) -> Vec<f32> {
+    if version < McVersion::V26_4 {
+        return values.to_vec();
+    }
+    let mut out = Vec::with_capacity(values.len());
+    for x in 0..vol.size_x {
+        for z in 0..vol.size_z {
+            let start = vol.index(x, 0, z);
+            out.extend_from_slice(&values[start..start + vol.size_y as usize]);
+        }
+    }
+    out
 }
 
 /// The oracle's `describeChunk` format: block hashes, heightmaps, post-processing, per-section hashes.

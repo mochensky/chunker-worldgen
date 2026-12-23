@@ -1,6 +1,7 @@
 //! `PlacementModifier`s and `FeaturePlacer`.
 
 use anyhow::{Context, Result, bail};
+use chunker_data::McVersion;
 use chunker_data::blocks::BlockId;
 use serde_json::Value;
 
@@ -311,21 +312,16 @@ impl Placement {
                 let height = y.sample(random);
                 let width = xz.sample(random);
                 let length = xz.sample(random);
-                let (e, i) = (*edges, *interior);
-                for x in 0..=width {
-                    for y in 0..=height {
-                        for z in 0..=length {
-                            if (e || (x != 0 && x != width) || (y != 0 && y != height))
-                                && (e || (z != 0 && z != length) || (y != 0 && y != height))
-                                && (e || (x != 0 && x != width) || (z != 0 && z != length))
-                                && (i
-                                    || x == 0
-                                    || x == width
-                                    || y == 0
-                                    || y == height
-                                    || z == 0
-                                    || z == length)
-                            {
+                // Up to 26.3 the far faces are at the size itself.
+                let inclusive = (region.env.version < McVersion::V26_4) as i32;
+                let (width, height, length) = (width + inclusive, height + inclusive, length + inclusive);
+                for x in 0..width {
+                    for y in 0..height {
+                        for z in 0..length {
+                            let faces = (x == 0 || x == width - 1) as i32
+                                + (y == 0 || y == height - 1) as i32
+                                + (z == 0 || z == length - 1) as i32;
+                            if (*edges || faces < 2) && (*interior || faces > 0) {
                                 out.push(origin.offset(x, y, z));
                             }
                         }

@@ -1,4 +1,4 @@
-//! Density functions (26.3 `levelgen.densityfunction` rewrite).
+//! Density functions (`levelgen.densityfunction`, since its 26.3 rewrite).
 //!
 //! Pipeline, mirroring vanilla:
 //! 1. [`parse`] turns JSON into a [`DensityFunction`] tree ([`Df`]); registry references become
@@ -15,9 +15,11 @@
 
 pub mod compiler;
 pub mod context;
+pub mod domain_warp;
 pub mod parse;
 pub mod sampler;
 pub mod spline;
+pub mod upscale;
 mod volume;
 
 use std::hash::{Hash, Hasher};
@@ -27,10 +29,12 @@ use chunker_data::Identifier;
 
 pub use context::SamplerContext;
 pub use spline::Spline;
+pub use upscale::{UpscaleAxis, UpscaleMode};
 pub use volume::DensityVolume;
 
 use crate::math::{Interval, cube_f32};
 use crate::noise::NormalNoise;
+use crate::terrain::material::{GenerationContext, VerticalAnchor};
 
 pub type Df = Arc<DensityFunction>;
 
@@ -208,6 +212,22 @@ impl RoundKind {
     }
 }
 
+/// `GradientFunction.Coordinate`: a block coordinate, or since 26.4 a Y given by an anchor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Coordinate {
+    Absolute(i32),
+    Anchor(VerticalAnchor),
+}
+
+impl Coordinate {
+    pub fn resolve(self, anchors: &GenerationContext) -> i32 {
+        match self {
+            Coordinate::Absolute(v) => v,
+            Coordinate::Anchor(a) => a.resolve(anchors),
+        }
+    }
+}
+
 /// A noise holder: registry reference to `worldgen/noise/<id>` with its parsed parameters.
 #[derive(Clone, Debug)]
 pub struct NoiseHolder {
@@ -261,8 +281,8 @@ pub enum DensityFunction {
     Gradient {
         axis: Axis,
         tiling: TilingMode,
-        from_coordinate: i32,
-        to_coordinate: i32,
+        from_coordinate: Coordinate,
+        to_coordinate: Coordinate,
         from_value: f32,
         to_value: f32,
     },
@@ -309,6 +329,18 @@ pub enum DensityFunction {
         input: Df,
         cell_size_xz: i32,
         cell_size_y: i32,
+    },
+    /// 26.4's replacement of `interpolated`.
+    Upscale {
+        input: Df,
+        x: UpscaleAxis,
+        y: UpscaleAxis,
+        z: UpscaleAxis,
+    },
+    /// Since 26.4: the input at positions moved by the offsets.
+    DomainWarp {
+        input: Df,
+        offsets: [Df; 3],
     },
     Slice {
         axis: Axis,
@@ -403,7 +435,10 @@ impl DensityFunction {
             D::IntervalSelect { input, functions, .. } => functions
                 .iter()
                 .fold(input.domain_axes(), |a, f| a | f.domain_axes()),
-            D::Interpolated { input, .. } => input.domain_axes(),
+            D::Interpolated { input, .. } | D::Upscale { input, .. } => input.domain_axes(),
+            D::DomainWarp { input, offsets } => offsets
+                .iter()
+                .fold(input.domain_axes(), |a, f| a | f.domain_axes()),
             D::Slice { axis, input, .. } => input.domain_axes() & !axis.mask(),
             D::FindTopSurface {
                 density, upper_bound, ..
@@ -485,7 +520,8 @@ impl DensityFunction {
                 Interval::encapsulating_all(&ranges)
             }
             D::Cache(i) | D::BlendDensity(i) => i.range(),
-            D::Interpolated { input, .. } => input.range(),
+            D::Interpolated { input, .. } | D::DomainWarp { input, .. } => input.range(),
+            D::Upscale { input, x, y, z } => y.modify_range(x.modify_range(z.modify_range(input.range()))),
             D::Slice { input, .. } => input.range(),
             D::FindTopSurface {
                 upper_bound,
@@ -685,6 +721,30 @@ impl PartialEq for DensityFunction {
                 },
             ) => i1 == i2 && a1 == a2 && b1 == b2,
             (
+                D::Upscale {
+                    input: i1,
+                    x: x1,
+                    y: y1,
+                    z: z1,
+                },
+                D::Upscale {
+                    input: i2,
+                    x: x2,
+                    y: y2,
+                    z: z2,
+                },
+            ) => x1 == x2 && y1 == y2 && z1 == z2 && i1 == i2,
+            (
+                D::DomainWarp {
+                    input: i1,
+                    offsets: o1,
+                },
+                D::DomainWarp {
+                    input: i2,
+                    offsets: o2,
+                },
+            ) => i1 == i2 && o1 == o2,
+            (
                 D::Slice {
                     axis: a1,
                     coordinate: c1,
@@ -835,6 +895,14 @@ impl Hash for DensityFunction {
                 input.hash(state);
                 cell_size_xz.hash(state);
                 cell_size_y.hash(state);
+            }
+            D::Upscale { input, x, y, z } => {
+                input.hash(state);
+                (x, y, z).hash(state);
+            }
+            D::DomainWarp { input, offsets } => {
+                input.hash(state);
+                offsets.hash(state);
             }
             D::Slice {
                 axis,
