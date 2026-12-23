@@ -19,7 +19,7 @@ use crate::terrain::profile;
 use crate::world::Dimension;
 
 pub mod estimate;
-mod pipeline;
+pub(crate) mod pipeline;
 use crate::preview::{PreviewStore, render_chunk};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,6 +202,8 @@ pub struct Job {
     paused_time: Mutex<(Duration, Option<Instant>)>,
     rate_samples: Mutex<Vec<(Instant, u64)>>,
     job_file: PathBuf,
+    /// The region files of the dimension.
+    region_dir: PathBuf,
     /// Keep the job file when cancelled (the world is being closed; the task can be resumed later).
     keep_file: std::sync::atomic::AtomicBool,
 }
@@ -210,7 +212,7 @@ pub struct Job {
 const REGIONS_IN_FLIGHT: usize = 3;
 
 impl Job {
-    pub fn new(spec: JobSpec, resume: Option<JobFile>, job_file: PathBuf) -> Arc<Job> {
+    pub fn new(spec: JobSpec, resume: Option<JobFile>, job_file: PathBuf, region_dir: PathBuf) -> Arc<Job> {
         let total_chunks = spec.total_chunks();
         let total_regions = spec.regions().len() as u64;
         let (completed, generated, skipped) = match resume {
@@ -236,6 +238,7 @@ impl Job {
             paused_time: Mutex::new((Duration::ZERO, None)),
             rate_samples: Mutex::new(Vec::new()),
             job_file,
+            region_dir,
             keep_file: std::sync::atomic::AtomicBool::new(false),
         })
     }
@@ -497,7 +500,7 @@ impl Job {
         data_version: i32,
         game_time: i64,
     ) -> Result<bool> {
-        let path = dim.region_dir.join(pos.file_name());
+        let path = self.region_dir.join(pos.file_name());
         let presence = Region::read_presence(&path).with_context(|| format!("reading {}", path.display()))?;
         let mut targets: Vec<(i32, i32)> = Vec::new();
         let mut skipped = 0u64;
@@ -570,7 +573,7 @@ impl Job {
         let interrupted = results.iter().any(Option::is_none);
 
         // Merge into the existing region file; chunks that appeared meanwhile are kept.
-        let mut region = Region::load(&dim.region_dir, pos)?;
+        let mut region = Region::load(&self.region_dir, pos)?;
         let mut written = 0u64;
         for (index, raw) in results.into_iter().flatten() {
             if !region.has(index) || !self.spec.skip_existing {
@@ -579,7 +582,7 @@ impl Job {
             }
         }
         if written > 0 {
-            region.save(&dim.region_dir)?;
+            region.save(&self.region_dir)?;
         }
         previews.finish_region(pos);
         Ok(!interrupted)

@@ -22,9 +22,9 @@ use crate::biome::{
 };
 use crate::block_set::StateSet;
 use crate::chunk::{BlockEnv, HeightmapKind, ProtoChunk};
-use crate::density::SamplerContext;
 use crate::density::sampler::SamplerRef;
-use crate::math::Trig;
+use crate::density::{DensityVolume, SamplerContext};
+use crate::math::{Trig, floor_f32};
 use crate::random::{AnyRandom, LegacyRandom, WorldgenRandom};
 use crate::random_state::RandomState;
 use crate::registry::WorldgenRegistries;
@@ -33,6 +33,12 @@ use carver::{Carver, CarvingMask};
 use column::NoiseColumns;
 use material::{FillInputs, GenerationContext, MaterialParser, MaterialSystem, SurfaceInputs};
 use noise::NoiseTerrain;
+
+/// How many solid blocks below the surface the surface-only terrain has at least: more than the
+/// surface rules look at.
+const SURFACE_DEPTH: i32 = 12;
+/// How many empty blocks have to follow above it.
+const SURFACE_CLEARANCE: i32 = 8;
 
 /// Biomes of the chunks around the one being generated (`WorldGenRegion` at `BIOMES` status).
 pub struct NeighborBiomes<'a> {
@@ -174,17 +180,78 @@ impl TerrainGenerator {
         if self.version >= McVersion::V26_4 {
             self.build_columns(chunk, neighbors.beardifier.clone(), true);
         } else {
-            self.build_steps(chunk, neighbors);
+            self.build_steps(chunk, neighbors, (chunk.min_y, chunk.height));
         }
+    }
+
+    /// The blocks around the surface only, for maps ([`crate::Detail::Surface`]). The preliminary
+    /// surface level gives the heights to fill; when the result shows that the surface left them,
+    /// or without such a level, the whole terrain is built.
+    pub fn build_surface_terrain(&self, chunk: &mut ProtoChunk, neighbors: &NeighborBiomes) {
+        if let Some((min_y, height)) = self.surface_range(chunk) {
+            if self.version >= McVersion::V26_4 {
+                self.build_columns_in(chunk, None, true, (min_y, height));
+            } else {
+                self.build_steps(chunk, neighbors, (min_y, height));
+            }
+            let max_y = min_y + height - 1;
+            let inside = (0..256).all(|i| {
+                let (x, z) = (i & 15, i >> 4);
+                chunk.height_at(HeightmapKind::OceanFloor, x, z) >= min_y + SURFACE_DEPTH
+                    && (max_y >= chunk.max_y()
+                        || chunk.height_at(HeightmapKind::WorldSurface, x, z) <= max_y - SURFACE_CLEARANCE)
+            });
+            if inside {
+                return;
+            }
+            let mut fresh = ProtoChunk::new(chunk.env.clone(), chunk.x, chunk.z, chunk.min_y, chunk.height);
+            std::mem::swap(&mut fresh.biomes, &mut chunk.biomes);
+            std::mem::swap(&mut fresh.noise_biomes, &mut chunk.noise_biomes);
+            fresh.status = chunk.status;
+            *chunk = fresh;
+        }
+        self.build_terrain(chunk, neighbors);
+    }
+
+    /// Heights (lowest Y, height) that should hold the surface of a chunk and the sea above it.
+    fn surface_range(&self, chunk: &ProtoChunk) -> Option<(i32, i32)> {
+        // Settings without aquifers have no use for a surface level and give a constant.
+        self.settings.aquifers.as_ref()?;
+        let volume = DensityVolume::new(5, 1, 5, chunk.min_block_x(), 0, chunk.min_block_z(), 4, 1, 4);
+        let mut levels = vec![0.0; volume.size()];
+        self.material.preliminary_surface.sample_volume(
+            &mut SamplerContext::cached(Default::default()),
+            &mut levels,
+            &volume,
+        );
+        let lowest = levels.iter().copied().fold(f32::INFINITY, f32::min);
+        let highest = levels.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        // Whole sections, so the noise cells stay aligned.
+        let bottom = (floor_f32(lowest) - 2 * SURFACE_DEPTH) & !15;
+        let top = (floor_f32(highest).max(self.settings.sea_level) + 4 * SURFACE_CLEARANCE) | 15;
+        let (bottom, top) = (bottom.max(chunk.min_y), top.min(chunk.max_y()));
+        (bottom < top).then(|| (bottom, top - bottom + 1))
     }
 
     /// The terrain step of 26.4: carving mask, then `ChunkTerrainBuilder`. `carve` leaves the carvers
     /// out when false (tests).
     pub fn build_columns(&self, chunk: &mut ProtoChunk, beardifier: Option<SamplerRef>, carve: bool) {
+        let range = (chunk.min_y, chunk.height);
+        self.build_columns_in(chunk, beardifier, carve, range);
+    }
+
+    /// [`Self::build_columns`] of the blocks between two heights (lowest Y, height).
+    fn build_columns_in(
+        &self,
+        chunk: &mut ProtoChunk,
+        beardifier: Option<SamplerRef>,
+        carve: bool,
+        (min_y, height): (i32, i32),
+    ) {
         let t = profile::Timer::start();
         if let Some(mut nc) = self
             .noise
-            .noise_chunk(chunk.x, chunk.z, chunk.min_y, chunk.height, beardifier)
+            .noise_chunk(chunk.x, chunk.z, min_y, height, beardifier)
         {
             let t = t.lap(profile::Phase::NoiseSetup);
             let columns = NoiseColumns::new(&self.noise, &mut nc);
@@ -221,15 +288,13 @@ impl TerrainGenerator {
     }
 
     /// The terrain step up to 26.3: `doFill`, `buildSurface`, `generateCarvers`.
-    fn build_steps(&self, chunk: &mut ProtoChunk, neighbors: &NeighborBiomes) {
+    /// Fills only the given heights (lowest Y, height).
+    fn build_steps(&self, chunk: &mut ProtoChunk, neighbors: &NeighborBiomes, (min_y, height): (i32, i32)) {
         let t = profile::Timer::start();
-        let Some(mut nc) = self.noise.noise_chunk(
-            chunk.x,
-            chunk.z,
-            chunk.min_y,
-            chunk.height,
-            neighbors.beardifier.clone(),
-        ) else {
+        let Some(mut nc) =
+            self.noise
+                .noise_chunk(chunk.x, chunk.z, min_y, height, neighbors.beardifier.clone())
+        else {
             chunk.prime_heightmaps(&HeightmapKind::FINAL);
             return;
         };
@@ -338,7 +403,9 @@ impl TerrainGenerator {
         let (cmx, cmz) = (chunk.min_block_x(), chunk.min_block_z());
         let manager = self.biome_manager;
         let mut columns: Vec<(i32, i32, i32, i32)> = Vec::new();
-        mask.visit(|x, z, bottom, top| columns.push((x, z, bottom, top)));
+        // Usually the whole mask: the volume is shorter only for the surface alone.
+        let (lowest, highest) = (nc.volume.min_y, nc.volume.max_y());
+        mask.visit(|x, z, bottom, top| columns.push((x, z, bottom.max(lowest), top.min(highest))));
         for (x, z, bottom, top) in columns {
             let mut has_grass = false;
             let wx = cmx + x;

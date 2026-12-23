@@ -6,6 +6,9 @@
 //! of the `features` step ([`feature`]). Chunks serialize to vanilla chunk NBT
 //! ([`chunk::serialize`]).
 //!
+//! [`Generator`] generates chunks from a version and a seed, without a world folder, as detailed as
+//! needed ([`Detail`]).
+//!
 //! [`World`] opens a server or world folder and pre-generates areas of it with [`job`]s: terrain,
 //! structures, features and structure mobs, written to the world's region files, with progress,
 //! pause and resume. The lower-level parts are public too: start with
@@ -22,6 +25,7 @@ pub mod codec;
 pub mod density;
 pub mod entity;
 pub mod feature;
+pub mod generator;
 pub mod java;
 pub mod job;
 pub mod math;
@@ -36,4 +40,5 @@ pub mod structure;
 pub mod terrain;
 pub mod world;
 
+pub use generator::{Detail, Generator, GeneratorOptions, StructureFilter};
 pub use world::{World, WorldOptions};

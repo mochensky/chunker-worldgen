@@ -48,7 +48,7 @@ pub struct StructureGenerator {
     pub seed: i64,
     pub version: McVersion,
     /// Indices of the structure sets whose structures can appear in this dimension's biomes.
-    possible_sets: Vec<usize>,
+    pub(crate) possible_sets: Vec<usize>,
     /// Lazily computed concentric ring positions, per set index.
     rings: OnceLock<FxHashMap<usize, FxHashSet<(i32, i32)>>>,
     /// Ring positions in vanilla order (for locating), per set index.

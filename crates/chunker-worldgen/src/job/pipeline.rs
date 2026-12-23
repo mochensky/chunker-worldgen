@@ -49,10 +49,10 @@ fn neighbours(p: Pos) -> impl Iterator<Item = Pos> {
 }
 
 impl Job {
-    fn exists(&self, dim: &Dimension, store: &mut Store, p: Pos) -> bool {
+    fn exists(&self, store: &mut Store, p: Pos) -> bool {
         let rp = RegionPos::of_chunk(p.0, p.1);
         let presence = store.presence.entry((rp.x, rp.z)).or_insert_with(|| {
-            Region::read_presence(&dim.region_dir.join(rp.file_name()))
+            Region::read_presence(&self.region_dir.join(rp.file_name()))
                 .ok()
                 .flatten()
                 .map(Box::new)
@@ -61,7 +61,7 @@ impl Job {
     }
 
     /// Whether this job decorates the chunk (now or later).
-    fn is_target(&self, dim: &Dimension, store: &mut Store, p: Pos) -> bool {
+    fn is_target(&self, store: &mut Store, p: Pos) -> bool {
         if !self.spec.contains_chunk(p.0, p.1) {
             return false;
         }
@@ -69,12 +69,12 @@ impl Job {
         if self.completed_regions.lock().contains(&(rp.x, rp.z)) {
             return false;
         }
-        !(self.spec.skip_existing && self.exists(dim, store, p))
+        !(self.spec.skip_existing && self.exists(store, p))
     }
 
     /// A chunk is final when nothing this job still decorates can write into it.
-    fn is_final(&self, dim: &Dimension, store: &mut Store, p: Pos) -> bool {
-        neighbours(p).all(|n| store.decorated.contains(&n) || !self.is_target(dim, store, n))
+    fn is_final(&self, store: &mut Store, p: Pos) -> bool {
+        neighbours(p).all(|n| store.decorated.contains(&n) || !self.is_target(store, n))
     }
 
     /// Runs the decorating pipeline over `regions` (blocking). Returns `Ok(false)` when interrupted.
@@ -122,7 +122,7 @@ impl Job {
             if store.decorated.contains(&p) {
                 continue;
             }
-            if self.is_target(dim, store, p) {
+            if self.is_target(store, p) {
                 targets.push(p);
             } else {
                 skipped += 1;
@@ -130,7 +130,7 @@ impl Job {
         }
         self.skipped.fetch_add(skipped, Ordering::Relaxed);
         if targets.is_empty() {
-            self.mark_complete(dim, store, pos);
+            self.mark_complete(store, pos);
             return Ok(true);
         }
 
@@ -168,7 +168,7 @@ impl Job {
             .collect();
         let writable: Vec<bool> = needed
             .iter()
-            .map(|&p| self.is_target(dim, store, p) || !self.exists(dim, store, p))
+            .map(|&p| self.is_target(store, p) || !self.exists(store, p))
             .collect();
         let generated: Vec<Option<(Pos, ProtoChunk)>> = needed
             .par_iter()
@@ -243,10 +243,7 @@ impl Job {
                 }
             }
         }
-        let finals: Vec<Pos> = cands
-            .into_iter()
-            .filter(|&p| self.is_final(dim, store, p))
-            .collect();
+        let finals: Vec<Pos> = cands.into_iter().filter(|&p| self.is_final(store, p)).collect();
         self.write_final(dim, previews, store, finals, data_version, game_time)?;
         Ok(true)
     }
@@ -291,7 +288,7 @@ impl Job {
         let mut by_region: FxHashMap<(i32, i32), Vec<(Pos, RawChunk)>> = FxHashMap::default();
         for (p, raw) in raws {
             // The original presence must be known before our first write to the region file.
-            self.exists(dim, store, p);
+            self.exists(store, p);
             let rp = RegionPos::of_chunk(p.0, p.1);
             by_region.entry((rp.x, rp.z)).or_default().push((p, raw));
         }
@@ -302,7 +299,7 @@ impl Job {
             .map(|((rx, rz), chunks)| {
                 let rp = RegionPos { x: rx, z: rz };
                 previews.begin_region(rp);
-                let mut region = Region::load(&dim.region_dir, rp)?;
+                let mut region = Region::load(&self.region_dir, rp)?;
                 let mut written = 0;
                 let presence = presence.get(&(rx, rz)).and_then(|p| p.as_deref());
                 for (p, raw) in chunks {
@@ -315,20 +312,20 @@ impl Job {
                     }
                 }
                 if written > 0 {
-                    region.save(&dim.region_dir)?;
+                    region.save(&self.region_dir)?;
                 }
                 previews.finish_region(rp);
                 Ok(rp)
             })
             .collect::<anyhow::Result<_>>()?;
         for rp in touched {
-            self.mark_complete(dim, store, rp);
+            self.mark_complete(store, rp);
         }
         Ok(())
     }
 
     /// Marks a region complete once none of its chunks still waits for decoration or saving.
-    fn mark_complete(&self, dim: &Dimension, store: &mut Store, pos: RegionPos) {
+    fn mark_complete(&self, store: &mut Store, pos: RegionPos) {
         if self.completed_regions.lock().contains(&(pos.x, pos.z)) {
             return;
         }
@@ -337,7 +334,7 @@ impl Job {
             return;
         }
         let pending = chunks.iter().any(|&p| {
-            store.slots.contains_key(&p) || (!store.decorated.contains(&p) && self.is_target(dim, store, p))
+            store.slots.contains_key(&p) || (!store.decorated.contains(&p) && self.is_target(store, p))
         });
         if !pending {
             self.completed_regions.lock().insert((pos.x, pos.z));

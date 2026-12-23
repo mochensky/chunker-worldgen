@@ -1,6 +1,5 @@
 //! Per-dimension generator setup from the world's `dimensions` configuration.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::biome::{BiomeRegistry, BiomeResolver, BiomeSource};
@@ -17,7 +16,7 @@ use anyhow::{Context, Result, bail};
 use chunker_data::Identifier;
 use serde_json::Value;
 
-use super::WorldFiles;
+use crate::generator::Generator;
 
 /// A dimension ready to generate: its terrain, structure and feature generators.
 pub struct Dimension {
@@ -26,7 +25,6 @@ pub struct Dimension {
     pub height: i32,
     /// See [`DimensionInfo::has_ceiling`].
     pub has_ceiling: bool,
-    pub region_dir: PathBuf,
     pub terrain: TerrainGenerator,
     pub biomes: Arc<BiomeRegistry>,
     pub env: Arc<BlockEnv>,
@@ -111,23 +109,21 @@ impl Dimension {
         }
     }
 
-    pub fn build(
-        world: &WorldFiles,
-        reg: &Arc<WorldgenRegistries>,
-        biomes: &Arc<BiomeRegistry>,
-        env: &Arc<BlockEnv>,
+    pub(crate) fn build(
+        generator: &Generator,
         structure_data: Option<(Arc<StructureRegistry>, Arc<TemplateManager>)>,
         id: &Identifier,
         json: &Value,
     ) -> Result<Dimension> {
+        let (reg, biomes, env) = (&generator.registries, &generator.biomes, &generator.env);
         let (min_y, height, has_skylight, dimension_type) =
             dimension_type_full(reg, json.get("type").context("dimension without type")?)?;
-        let generator = json.get("generator").context("dimension without generator")?;
-        let gen_type = generator.get("type").and_then(Value::as_str).unwrap_or_default();
+        let config = json.get("generator").context("dimension without generator")?;
+        let gen_type = config.get("type").and_then(Value::as_str).unwrap_or_default();
         if gen_type != "minecraft:noise" && gen_type != "noise" {
             bail!("dimension {id}: generator {gen_type} is not supported yet");
         }
-        let settings = match generator
+        let settings = match config
             .get("settings")
             .context("noise generator without settings")?
         {
@@ -140,11 +136,11 @@ impl Dimension {
         let source = Arc::new(BiomeSource::parse(
             reg,
             biomes,
-            generator.get("biome_source").context("no biome_source")?,
+            config.get("biome_source").context("no biome_source")?,
         )?);
         let state = Arc::new(RandomState::for_dimension(
             reg.clone(),
-            world.seed,
+            generator.seed(),
             &settings,
             min_y,
             height,
@@ -166,12 +162,21 @@ impl Dimension {
             id.clone(),
             &dimension_type,
         )?;
-        features.spawn = world.spawn;
+        features.spawn = generator.spawn();
         if let Some((_, templates)) = &structure_data {
             features.templates = templates.clone();
         }
-        let structures = structure_data
-            .map(|(registry, templates)| StructureGenerator::new(registry, templates, &terrain));
+        let structures = match structure_data {
+            Some((registry, templates)) => {
+                let wanted = generator.wanted_sets(&registry)?;
+                let mut structures = StructureGenerator::new(registry, templates, &terrain);
+                if let Some(wanted) = wanted {
+                    structures.possible_sets.retain(|set| wanted.contains(set));
+                }
+                Some(structures)
+            }
+            None => None,
+        };
         let has_ceiling = dimension_type
             .get("has_ceiling")
             .and_then(Value::as_bool)
@@ -183,7 +188,6 @@ impl Dimension {
             id: id.clone(),
             min_y,
             height,
-            region_dir: world.region_dir(id),
             terrain,
             biomes: biomes.clone(),
             env: env.clone(),
@@ -228,6 +232,29 @@ impl Dimension {
         chunk.status = ChunkStatus::Biomes;
         self.terrain.build_terrain(&mut chunk, &neighbors);
         chunk.status = ChunkStatus::Terrain;
+        chunk
+    }
+
+    /// Generates the blocks around the surface of one chunk ([`Detail::Surface`]).
+    ///
+    /// [`Detail::Surface`]: crate::Detail::Surface
+    pub fn generate_surface<'a>(
+        &self,
+        chunk_x: i32,
+        chunk_z: i32,
+        neighbor: impl Fn(i32, i32) -> &'a BiomeResolver,
+    ) -> ProtoChunk {
+        let mut chunk = ProtoChunk::new(self.env.clone(), chunk_x, chunk_z, self.min_y, self.height);
+        let neighbors = NeighborBiomes {
+            center_x: chunk_x,
+            center_z: chunk_z,
+            chunks: std::array::from_fn(|i| neighbor(i as i32 % 3 - 1, i as i32 / 3 - 1)),
+            beardifier: None,
+        };
+        self.terrain.fill_biomes(&mut chunk, &neighbors);
+        // Not `Terrain`: a server that finds such a chunk generates its terrain.
+        chunk.status = ChunkStatus::Biomes;
+        self.terrain.build_surface_terrain(&mut chunk, &neighbors);
         chunk
     }
 }

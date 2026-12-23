@@ -27,6 +27,7 @@ fn main() -> Result<()> {
         server_jar: None,
         cache_dir: PathBuf::from("target/server-jars"),
         allow_download: true,
+        ..Default::default()
     })?;
     let summary = world.summary();
     println!(

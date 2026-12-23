@@ -12,7 +12,6 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use chunker_data::Identifier;
-use chunker_data::blocks::BlockRegistry;
 use chunker_data::vanilla::{self, ServerJar};
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
@@ -20,12 +19,13 @@ use serde::Serialize;
 
 use crate::biome::BiomeRegistry;
 use crate::chunk::BlockEnv;
+use crate::generator::{Generator, StructureFilter};
 use crate::job::{self, Job, JobFile, JobSnapshot, JobSpec};
 use crate::preview::{self, PreviewStore, RenderContext};
 use crate::registry::WorldgenRegistries;
 
 /// How to open a world.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct WorldOptions {
     /// A server folder (with `server.properties`) or a world folder (with `level.dat`).
     pub path: PathBuf,
@@ -35,6 +35,8 @@ pub struct WorldOptions {
     pub cache_dir: PathBuf,
     /// Whether the server jar may be downloaded from Mojang when none is found.
     pub allow_download: bool,
+    /// Which structures to generate, if the world generates structures at all.
+    pub structures: StructureFilter,
 }
 
 /// Dimension, `decorate` and sample spots of a size estimate.
@@ -64,18 +66,13 @@ pub struct World {
     pub registries: Arc<WorldgenRegistries>,
     pub biomes: Arc<BiomeRegistry>,
     pub env: Arc<BlockEnv>,
-    dimensions: Mutex<FxHashMap<Identifier, Arc<Dimension>>>,
+    generator: Generator,
     previews: Mutex<FxHashMap<Identifier, Arc<PreviewStore>>>,
     job: Mutex<Option<Arc<Job>>>,
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     game_time: i64,
     /// Measured bytes per chunk.
     size_estimates: Mutex<FxHashMap<EstimateKey, f64>>,
-    /// Structure registry and template manager, loaded on first use.
-    structure_data: std::sync::OnceLock<(
-        Arc<crate::structure::registry::StructureRegistry>,
-        Arc<crate::structure::template::TemplateManager>,
-    )>,
 }
 
 impl World {
@@ -90,23 +87,31 @@ impl World {
             opts.allow_download,
         )?;
         let packs = files.data_packs(&jar)?;
-        let blocks = BlockRegistry::for_version(files.version);
-        let registries = Arc::new(WorldgenRegistries::new(packs, blocks));
-        let biomes = BiomeRegistry::load(&registries.packs)?;
-        let env = BlockEnv::load(&registries)?;
+        let structures = if files.generate_structures {
+            opts.structures
+        } else {
+            StructureFilter::None
+        };
+        let generator = Generator::with_dimensions(
+            packs,
+            files.version,
+            files.seed,
+            files.dimensions.clone(),
+            structures,
+            files.spawn,
+        )?;
         let game_time = files.spawn.game_time;
         let world = Arc::new(World {
             files: Mutex::new(files),
             jar,
-            registries,
-            biomes,
-            env,
-            dimensions: Mutex::default(),
+            registries: generator.registries.clone(),
+            biomes: generator.biomes.clone(),
+            env: generator.env.clone(),
+            generator,
             previews: Mutex::default(),
             job: Mutex::new(None),
             worker: Mutex::new(None),
             game_time,
-            structure_data: std::sync::OnceLock::new(),
             size_estimates: Mutex::default(),
         });
         world.restore_job()?;
@@ -119,6 +124,11 @@ impl World {
 
     fn job_file(&self) -> PathBuf {
         self.chunker_dir().join("job.json")
+    }
+
+    fn region_dir(&self, spec: &JobSpec) -> Result<PathBuf> {
+        let id = Identifier::parse(&spec.dimension).context("bad dimension id")?;
+        Ok(self.files.lock().region_dir(&id))
     }
 
     /// Loads an unfinished job from `.chunker/job.json` in the paused state.
@@ -138,7 +148,8 @@ impl World {
             "found unfinished job ({} regions done); it can be resumed",
             file.completed_regions.len()
         );
-        let job = Job::new(file.spec.clone(), Some(file), path);
+        let region_dir = self.region_dir(&file.spec)?;
+        let job = Job::new(file.spec.clone(), Some(file), path, region_dir);
         job.pause();
         *self.job.lock() = Some(job);
         Ok(())
@@ -165,55 +176,8 @@ impl World {
         }
     }
 
-    fn structure_data(
-        &self,
-    ) -> Result<(
-        Arc<crate::structure::registry::StructureRegistry>,
-        Arc<crate::structure::template::TemplateManager>,
-    )> {
-        if let Some(d) = self.structure_data.get() {
-            return Ok(d.clone());
-        }
-        let registry = Arc::new(crate::structure::registry::StructureRegistry::load(
-            &self.registries,
-            &self.biomes,
-        )?);
-        let templates = Arc::new(crate::structure::template::TemplateManager::new(
-            Arc::new(self.registries.packs.clone()),
-            self.registries.blocks.clone(),
-        ));
-        Ok(self.structure_data.get_or_init(|| (registry, templates)).clone())
-    }
-
     pub fn dimension(&self, id: &Identifier) -> Result<Arc<Dimension>> {
-        if let Some(d) = self.dimensions.lock().get(id) {
-            return Ok(d.clone());
-        }
-        let generate_structures = self.files.lock().generate_structures;
-        let structure_data = if generate_structures {
-            Some(self.structure_data().context("loading structures")?)
-        } else {
-            None
-        };
-        let world = self.files.lock();
-        let json = world
-            .dimensions
-            .iter()
-            .find(|(d, _)| d == id)
-            .map(|(_, j)| j.clone())
-            .with_context(|| format!("world has no dimension {id}"))?;
-        let dim = Arc::new(Dimension::build(
-            &world,
-            &self.registries,
-            &self.biomes,
-            &self.env,
-            structure_data,
-            id,
-            &json,
-        )?);
-        drop(world);
-        self.dimensions.lock().insert(id.clone(), dim.clone());
-        Ok(dim)
+        self.generator.dimension(id.as_str())
     }
 
     pub fn previews(&self, id: &Identifier) -> Arc<PreviewStore> {
@@ -309,7 +273,8 @@ impl World {
         {
             bail!("a job is already running; cancel it first");
         }
-        let job = Job::new(spec, None, self.job_file());
+        let region_dir = self.region_dir(&spec)?;
+        let job = Job::new(spec, None, self.job_file(), region_dir);
         self.spawn(job.clone())?;
         Ok(job)
     }
