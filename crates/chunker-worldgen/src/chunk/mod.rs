@@ -374,11 +374,6 @@ impl ProtoChunk {
         }
     }
 
-    /// `fillBiomesFromNoise` (up to 26.3).
-    pub fn fill_biomes(&mut self, resolver: &BiomeResolver) {
-        self.biomes = ChunkBiomes::Quarts(resolver.clone());
-    }
-
     pub fn prime_heightmaps(&mut self, kinds: &[HeightmapKind]) {
         heightmap::prime(self, kinds);
     }

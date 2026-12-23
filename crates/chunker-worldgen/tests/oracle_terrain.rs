@@ -71,7 +71,7 @@ fn check(
             chunk.min_y,
             chunk.height,
         );
-        chunk.fill_biomes(&r);
+        chunk.biomes = chunker_worldgen::biome::ChunkBiomes::Quarts(r.clone());
         chunk.status = ChunkStatus::Biomes;
         if stage == "carvers" || version >= McVersion::V26_4 {
             let resolvers: Vec<_> = (0..9)
