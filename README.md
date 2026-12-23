@@ -17,7 +17,7 @@ Add [chunker-worldgen](https://crates.io/crates/chunker-worldgen) to `Cargo.toml
 
 ```toml
 [dependencies]
-chunker-worldgen = "0.2.1"
+chunker-worldgen = "0.3.0"
 ```
 
 See [Generating chunks in memory](README/en/README.md#generating-chunks-in-memory) for chunks from a version and a seed and [Pre-generating a world](README/en/README.md#pre-generating-a-world) for a complete example using `World` and `JobSpec`.

@@ -13,7 +13,7 @@ Anvil region files (`.mca`, `.mcc`) of Minecraft: Java Edition: reading, writing
 
 ```toml
 [dependencies]
-chunker-anvil = "0.2.1"
+chunker-anvil = "0.3.0"
 ```
 
 This reads the first slot of `region/r.0.0.mca`. Use the directory containing your region files.

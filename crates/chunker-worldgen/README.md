@@ -25,7 +25,7 @@ Supports **Minecraft Java Edition 26.3, 26.4 and 26.4.1**.
 
 ```toml
 [dependencies]
-chunker-worldgen = "0.2.1"
+chunker-worldgen = "0.3.0"
 ```
 
 ### Chunks in memory

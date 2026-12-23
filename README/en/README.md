@@ -53,15 +53,15 @@ Supports **Minecraft Java Edition 26.3, 26.4 and 26.4.1** in one library: the ve
 
 ```toml
 [dependencies]
-chunker-worldgen = "0.2.1"
+chunker-worldgen = "0.3.0"
 ```
 
 Add any crates you import directly to the same `[dependencies]` section. The lower-level example also uses `serde_json`.
 
 ```toml
-chunker-data = "0.2.1"
-chunker-anvil = "0.2.1"
-chunker-nbt = "0.2.1"
+chunker-data = "0.3.0"
+chunker-anvil = "0.3.0"
+chunker-nbt = "0.3.0"
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 ```
 
@@ -149,7 +149,7 @@ options.server_jar = Some("server.jar".into());
 - `preset` - a world preset: `normal`, `large_biomes`, `amplified` or one from a data pack.
 - `structures` - `All`, `None` or `Only` the listed structures or structure sets. The remaining structures stay where vanilla puts them.
 - `data_packs` - data packs on top of the vanilla one, the last one wins.
-- `spawn` - difficulty and world time, see [Difficulty and world time](#difficulty-and-world-time).
+- `spawn` - difficulty and world time, see [Difficulty and time of the world](#difficulty-and-time-of-the-world).
 - `server_jar`, `cache_dir`, `allow_download` - where the vanilla data comes from.
 
 `WorldOptions` has the same `structures` option for existing worlds.
@@ -529,7 +529,7 @@ The Java oracle calls the vanilla server classes through reflection and builds t
 <details>
 <summary>Reproduce the benchmark on Windows</summary>
 
-Use [the measured revision](https://github.com/mochensky/chunker-worldgen/tree/f9296e3420257d7baabc72f998d79071e7bace0a) with Rust and JDK 25 on your PATH. Save the following file as `TerrainBench.java` in the repository root. It calls [Oracle.buildTerrain](../../tools/oracle/src/chunker/oracle/Oracle.java) with the same coordinates as [bench_terrain.rs](../../crates/chunker-worldgen/examples/bench_terrain.rs).
+Use [the measured revision](https://github.com/mochensky/chunker-worldgen/tree/f9296e3420257d7baabc72f998d79071e7bace0a) with Rust and JDK 25 on your PATH. Save the following file as `TerrainBench.java` in the repository root. It calls [Oracle.buildTerrain](https://github.com/mochensky/chunker-worldgen/blob/f9296e3420257d7baabc72f998d79071e7bace0a/tools/oracle/src/chunker/oracle/Oracle.java) with the same coordinates as [bench_terrain.rs](https://github.com/mochensky/chunker-worldgen/blob/f9296e3420257d7baabc72f998d79071e7bace0a/crates/chunker-worldgen/examples/bench_terrain.rs).
 
 ```java
 package chunker.oracle;
@@ -565,14 +565,14 @@ public final class TerrainBench {
 Run these commands in PowerShell from the repository root. If the vanilla files are already available, skip the first command.
 
 ```powershell
-cargo xtask vanilla --version 26.3
-cargo xtask oracle --version 26.3
+cargo xtask vanilla
+cargo xtask oracle
 cargo build --locked --release --example bench_terrain
-$build = (Resolve-Path tools/oracle/build/26.3).Path
+$build = (Resolve-Path tools/oracle/build).Path
 $cp = ".;$build;" + (Get-Content "$build/classpath.txt" -Raw).Trim()
 javac -cp $cp -d target TerrainBench.java
 java -Xmx2g -cp "target;$cp" chunker.oracle.TerrainBench
-1..5 | ForEach-Object { & ./target/release/examples/bench_terrain.exe 400 26.3 }
+1..5 | ForEach-Object { & ./target/release/examples/bench_terrain.exe 400 }
 ```
 
 </details>
@@ -654,7 +654,7 @@ CHUNKER_PLACE=minecraft:bush@-184,71,-888@12345 CHUNKER_FEATURE_CHUNKS=-12,-56 c
 
 ### Adding a generation step
 
-1. Add an oracle command in `tools/oracle/src/chunker/oracle/` and a test first.
+1. Add an oracle command in `tools/oracle/src/common/chunker/oracle/` and a test first.
 2. Port the vanilla code and change it until the test passes.
 3. Break it on purpose (seed + 1, a skipped step) and make sure the test fails. A test that passes after that checks nothing.
 

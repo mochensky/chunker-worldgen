@@ -53,15 +53,15 @@
 
 ```toml
 [dependencies]
-chunker-worldgen = "0.2.1"
+chunker-worldgen = "0.3.0"
 ```
 
 Добавьте в тот же раздел `[dependencies]` крейты, которые импортируете напрямую. Низкоуровневый пример также использует `serde_json`.
 
 ```toml
-chunker-data = "0.2.1"
-chunker-anvil = "0.2.1"
-chunker-nbt = "0.2.1"
+chunker-data = "0.3.0"
+chunker-anvil = "0.3.0"
+chunker-nbt = "0.3.0"
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 ```
 
@@ -529,7 +529,7 @@ Java-оракул вызывает методы ванильного серве�
 <details>
 <summary>Как повторить замеры в Windows</summary>
 
-Используйте [версию кода из теста](https://github.com/mochensky/chunker-worldgen/tree/f9296e3420257d7baabc72f998d79071e7bace0a). Добавьте Rust и JDK 25 в PATH. Сохраните код ниже в `TerrainBench.java` в корне репозитория. Он вызывает [Oracle.buildTerrain](../../tools/oracle/src/chunker/oracle/Oracle.java) с теми же координатами, что и [bench_terrain.rs](../../crates/chunker-worldgen/examples/bench_terrain.rs).
+Используйте [версию кода из теста](https://github.com/mochensky/chunker-worldgen/tree/f9296e3420257d7baabc72f998d79071e7bace0a). Добавьте Rust и JDK 25 в PATH. Сохраните код ниже в `TerrainBench.java` в корне репозитория. Он вызывает [Oracle.buildTerrain](https://github.com/mochensky/chunker-worldgen/blob/f9296e3420257d7baabc72f998d79071e7bace0a/tools/oracle/src/chunker/oracle/Oracle.java) с теми же координатами, что и [bench_terrain.rs](https://github.com/mochensky/chunker-worldgen/blob/f9296e3420257d7baabc72f998d79071e7bace0a/crates/chunker-worldgen/examples/bench_terrain.rs).
 
 ```java
 package chunker.oracle;
@@ -565,14 +565,14 @@ public final class TerrainBench {
 Выполните команды в PowerShell из корня репозитория. Если файлы ванильного сервера уже подготовлены, пропустите первую команду.
 
 ```powershell
-cargo xtask vanilla --version 26.3
-cargo xtask oracle --version 26.3
+cargo xtask vanilla
+cargo xtask oracle
 cargo build --locked --release --example bench_terrain
-$build = (Resolve-Path tools/oracle/build/26.3).Path
+$build = (Resolve-Path tools/oracle/build).Path
 $cp = ".;$build;" + (Get-Content "$build/classpath.txt" -Raw).Trim()
 javac -cp $cp -d target TerrainBench.java
 java -Xmx2g -cp "target;$cp" chunker.oracle.TerrainBench
-1..5 | ForEach-Object { & ./target/release/examples/bench_terrain.exe 400 26.3 }
+1..5 | ForEach-Object { & ./target/release/examples/bench_terrain.exe 400 }
 ```
 
 </details>
@@ -654,7 +654,7 @@ CHUNKER_PLACE=minecraft:bush@-184,71,-888@12345 CHUNKER_FEATURE_CHUNKS=-12,-56 c
 
 ### Добавление шага генерации
 
-1. Сначала добавьте команду оракула в `tools/oracle/src/chunker/oracle/` и тест.
+1. Сначала добавьте команду оракула в `tools/oracle/src/common/chunker/oracle/` и тест.
 2. Перенесите ванильный код и меняйте его, пока тест не пройдёт.
 3. Намеренно сломайте его (сид + 1, пропущенный шаг) и убедитесь, что тест падает. Тест, который после этого проходит, ничего не проверяет.
 
