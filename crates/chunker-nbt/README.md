@@ -12,7 +12,7 @@ A small, fast NBT (Named Binary Tag) reader and writer for Minecraft: Java Editi
 
 ```toml
 [dependencies]
-chunker-nbt = "0.3.0"
+chunker-nbt = "0.3.1"
 ```
 
 Run this example in a world folder containing `level.dat`.

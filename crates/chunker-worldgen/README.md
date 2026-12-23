@@ -1,6 +1,36 @@
 # chunker-worldgen
 
-A Rust library for Minecraft Java Edition world generation. Generate individual chunks in memory or pre-generate an area of an existing world and save it as Anvil region files.
+![chunker-worldgen](https://raw.githubusercontent.com/mochensky/chunker-worldgen/main/README/assets/banner_en.png)
+
+A Rust library that generates [Minecraft: Java Edition](https://www.minecraft.net) worlds exactly like the vanilla server, block for block, but faster: creates chunks in memory from a version and a seed or pre-generates an area of an existing world on all CPU cores.
+
+> [!NOTE]
+> This is an unofficial project. It is not affiliated with or endorsed by Mojang or Microsoft.
+
+## Documentation:
+ - ### [English](https://github.com/mochensky/chunker-worldgen/blob/main/README/en/README.md)
+ - ### [Русский](https://github.com/mochensky/chunker-worldgen/blob/main/README/ru/README.md)
+
+## Features
+
+**Generation**
+
+- generates the chunks of a vanilla server, block for block: biomes, terrain, caves, structures, ores, trees and structure mobs;
+- works in the Overworld, the Nether and the End and takes the world's data packs into account;
+- makes chunks in memory from a version and a seed: finished, terrain only or just the surface for maps;
+- generates all structures, none or only the chosen ones.
+
+**Worlds**
+
+- opens worlds of the vanilla server and of Paper, with the seeds from `spigot.yml` and the Paper settings and the worlds created by plugins;
+- pre-generates an area on all CPU cores with progress, pause and resume after a restart;
+- draws map previews of the terrain and biomes;
+- reads and writes NBT and Anvil region files.
+
+**Accuracy**
+
+- the tests run the real classes of the Minecraft server and compare the results bit by bit;
+- all vanilla data is read from the official server JAR, the library contains no Mojang files.
 
 ## Supported versions
 
@@ -10,28 +40,11 @@ A Rust library for Minecraft Java Edition world generation. Generate individual 
 | 26.4 | `5136` | `V26_4` | 0.3.0 |
 | 26.3 | `5023` | `V26_3` | 0.1.0 |
 
-> [!NOTE]
-> This is an unofficial project. It is not affiliated with or endorsed by Mojang or Microsoft.
-
-## Documentation
-
-- ### [English](https://github.com/mochensky/chunker-worldgen/blob/main/README/en/README.md)
-- ### [Русский](https://github.com/mochensky/chunker-worldgen/blob/main/README/ru/README.md)
-
-## Features
-
-- **World generation** - biomes, terrain, caves, structures, ores, trees and structure mobs in all three vanilla dimensions.
-- **Chunks in memory** - finished chunks, terrain or only the surface from a version and a seed, with a choice of structures.
-- **Data packs** - load vanilla data from the server JAR and apply the world's enabled packs in order.
-- **Pre-generation** - run parallel jobs with progress reporting, map previews and resumable checkpoints.
-- **World files** - read and write NBT and Anvil region files, including external chunks.
-- **Verification** - compare selected generation steps against the original Java server classes.
-
 ## Quick start
 
 ```toml
 [dependencies]
-chunker-worldgen = "0.3.0"
+chunker-worldgen = "0.3.1"
 ```
 
 ### Chunks in memory
@@ -95,6 +108,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 For progress reporting and recovery after a restart, see [pregenerate.rs](https://github.com/mochensky/chunker-worldgen/blob/main/crates/chunker-worldgen/examples/pregenerate.rs).
 
+## Also
+
+[chunker](https://github.com/mochensky/chunker) - a ready-to-use program built on this library, from me. It pre-generates a world while the server is stopped, with a live map in the browser. Use it if you need a tool rather than a library.
+
 ## License
 
-[MIT](https://github.com/mochensky/chunker-worldgen/blob/main/crates/chunker-worldgen/LICENSE-MIT) or [Apache-2.0](https://github.com/mochensky/chunker-worldgen/blob/main/crates/chunker-worldgen/LICENSE-APACHE), at your option.
+MIT or Apache-2.0

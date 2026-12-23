@@ -1,6 +1,36 @@
 # chunker-worldgen
 
-A Rust library for Minecraft world generation. Generate individual chunks in memory or write an area of an existing world to Anvil region files. For a ready-to-use command-line tool and web interface, see [chunker](https://github.com/mochensky/chunker).
+![chunker-worldgen](README/assets/banner_en.png)
+
+A Rust library that generates [Minecraft: Java Edition](https://www.minecraft.net) worlds exactly like the vanilla server, block for block, but faster: creates chunks in memory from a version and a seed or pre-generates an area of an existing world on all CPU cores.
+
+> [!NOTE]
+> This is an unofficial project. It is not affiliated with or endorsed by Mojang or Microsoft.
+
+## Documentation:
+ - ### [English](README/en/README.md)
+ - ### [Русский](README/ru/README.md)
+
+## Features
+
+**Generation**
+
+- generates the chunks of a vanilla server, block for block: biomes, terrain, caves, structures, ores, trees and structure mobs;
+- works in the Overworld, the Nether and the End and takes the world's data packs into account;
+- makes chunks in memory from a version and a seed: finished, terrain only or just the surface for maps;
+- generates all structures, none or only the chosen ones.
+
+**Worlds**
+
+- opens worlds of the vanilla server and of Paper, with the seeds from `spigot.yml` and the Paper settings and the worlds created by plugins;
+- pre-generates an area on all CPU cores with progress, pause and resume after a restart;
+- draws map previews of the terrain and biomes;
+- reads and writes NBT and Anvil region files.
+
+**Accuracy**
+
+- the tests run the real classes of the Minecraft server and compare the results bit by bit;
+- all vanilla data is read from the official server JAR, the library contains no Mojang files.
 
 ## Supported versions
 
@@ -10,100 +40,54 @@ A Rust library for Minecraft world generation. Generate individual chunks in mem
 | 26.4 | `5136` | `V26_4` | 0.3.0 |
 | 26.3 | `5023` | `V26_3` | 0.1.0 |
 
-## Documentation
-
-- [English](README/en/README.md)
-- [Русский](README/ru/README.md)
-
 ## Quick start
 
-### Add the library
-
-Add [chunker-worldgen](https://crates.io/crates/chunker-worldgen) to `Cargo.toml` in your Rust project.
+Add the library from [crates.io](https://crates.io/crates/chunker-worldgen) to `Cargo.toml`:
 
 ```toml
 [dependencies]
-chunker-worldgen = "0.3.0"
+chunker-worldgen = "0.3.1"
+chunker-data = "0.3.1"
 ```
 
-See [Generating chunks in memory](README/en/README.md#generating-chunks-in-memory) for chunks from a version and a seed and [Pre-generating a world](README/en/README.md#pre-generating-a-world) for a complete example using `World` and `JobSpec`.
+Generate 16 finished chunks of the Overworld:
 
-### Run the terrain example
+```rust
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use chunker_data::McVersion;
+    use chunker_worldgen::{Detail, Generator, GeneratorOptions};
 
-To try the library on its own, use Rust 1.90 or later and run the [terrain example](crates/chunker-worldgen/examples/terrain.rs).
+    let generator = Generator::new(GeneratorOptions::new(McVersion::V26_4, 12345))?;
+    let overworld = generator.dimension("minecraft:overworld")?;
 
-```bash
-git clone https://github.com/mochensky/chunker-worldgen
-cd chunker-worldgen
-cargo run --release --example terrain
+    for chunk in overworld.generate(0..=3, 0..=3, Detail::Features) {
+        let block = chunk.blocks.describe(chunk.get_block(chunk.x * 16, 62, chunk.z * 16));
+        println!("{} {}: {block}", chunk.x, chunk.z);
+    }
+    Ok(())
+}
 ```
 
-The example generates 16 Overworld chunks in `target/terrain-example/r.-1.-2.mca`. It downloads the vanilla server JAR from Mojang if needed.
+On the first run the library downloads the server JAR from Mojang into `server-jars/`. Pre-generating an existing world, the lower-level API and all the settings are in the [documentation](README/en/README.md).
 
-## Features
+> [!WARNING]
+> Stop the server and make a backup before writing to an existing world.
 
-- **[World generation](README/en/README.md#lower-level-api)** - biomes, terrain, caves, structures, ores, trees and structure mobs in all three vanilla dimensions.
-- **[Chunks in memory](README/en/README.md#generating-chunks-in-memory)** - finished chunks, terrain or only the surface from a version and a seed, with a choice of structures.
-- **Data packs** - load vanilla data from the server JAR and apply the world's enabled packs in order.
-- **[Pre-generation](README/en/README.md#pre-generation-with-24-threads)** - run parallel jobs with progress reporting, map previews and resumable checkpoints.
-- **World files** - read and write NBT and Anvil region files, including external chunks.
-- **[Verification](README/en/README.md#development)** - compare selected generation steps against the original Java server classes.
+## Performance
 
-<a id="performance"></a>
+Finished Overworld chunks generated and saved per second, 24 threads on a Ryzen 9 9900X:
 
-See [Limitations](README/en/README.md#what-is-not-implemented) for unsupported world types and generation steps.
+| Minecraft | Chunks/s | Terrain only, chunks/s |
+|---|---:|---:|
+| 26.4.1 | **1,512** | **2,068** |
+| 26.3 | **1,485** | **2,020** |
 
-## Benchmarks
+On one thread the terrain is generated 1.6 times faster than by the server's own Java classes. The setup, the results by area and the comparison with Chunky are in the [documentation](README/en/README.md#performance).
 
-### Pre-generation (24 threads)
+## Also
 
-A job generates and saves finished Overworld chunks: terrain, structures and features, without lighting.
-
-| chunker-worldgen | Minecraft | Chunks/s | Terrain only, chunks/s |
-|---|---|---:|---:|
-| **0.3.0** | 26.4.1 | **1,512** | **2,068** |
-| **0.3.0** | 26.3 | **1,485** | **2,020** |
-| 0.2.1 | 26.3 | 1,284 | 1,843 |
-
-Medians of nine runs over three areas of 4,096 chunks on a Ryzen 9 9900X.
-
-[View the results by area](README/en/README.md#pre-generation-with-24-threads)
-
-### Terrain generation in Rust and Java
-
-On the same 400 Overworld chunks the Rust benchmark processed **1.60x as many chunks per second** as the Java test harness on 26.4 and **1.57x** as many on 26.3.
-
-| Minecraft | Implementation | Median time per chunk | Chunks/s |
-|---|---|---:|---:|
-| 26.4 | chunker-worldgen 0.3.0 | **4.26 ms** | **235** |
-| 26.4 | Java oracle | 6.81 ms | 147 |
-| 26.3 | chunker-worldgen 0.3.0 | **5.02 ms** | **199** |
-| 26.3 | Java oracle | 7.88 ms | 127 |
-
-Medians of five single-threaded runs on a Ryzen 9 9900X. The Java harness uses reflection and builds temporary neighbor chunks. This test excludes structures, decoration, lighting and disk writes.
-
-[Reproduce the terrain benchmark](README/en/README.md#single-thread-comparison-with-java)
-
-### chunker vs. Chunky (24 workers)
-
-Measured on Minecraft 26.3 with chunker built on chunker-worldgen 0.2.1.
-
-[chunker](https://github.com/mochensky/chunker) uses this library for offline generation. It processed **1,545 vs. 605 chunks/s** on the same 4,225 Overworld chunks. chunker saves decorated chunks offline. Chunky runs inside Paper and finishes lighting and initial mob spawning in the same pass.
-
-| First pass | Chunks/s | First-pass speedup | Saved status | Total to `full` |
-|---|---:|---:|---|---:|
-| **chunker** | **1,545** | **2.56x** | `features` | **6.81 s** |
-| chunker `--terrain-only` | **2,073** | **3.43x** | `terrain` | 7.14 s |
-| [Chunky on Paper](https://modrinth.com/plugin/chunky/version/IGu4woND) | 605 | 1.00x | `full` | 6.99 s |
-
-**Time to fully generated chunks** includes Chunky finishing the remaining work after either offline mode. With default chunker settings, time on the running server fell by **42%** (6.99 s to 4.08 s). Total time fell by 0.18 s.
-
-Medians of three runs on a Ryzen 9 9900X with 24 workers, using adapted copies of a Paper world. Timings exclude server startup and shutdown.
-
-[View the Chunky test setup](README/en/README.md#chunker-vs-chunky)
+[chunker](https://github.com/mochensky/chunker) - a ready-to-use program built on this library, from me. It pre-generates a world while the server is stopped, with a live map in the browser. Use it if you need a tool rather than a library.
 
 ## License
 
-[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
-
-This is an unofficial project. It is not affiliated with or endorsed by Mojang or Microsoft.
+MIT or Apache-2.0

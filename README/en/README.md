@@ -1,6 +1,54 @@
 # chunker-worldgen
 
-A Rust library for Minecraft Java Edition world generation. Generate individual chunks in memory or pre-generate an area of an existing world and save it as Anvil region files.
+![chunker-worldgen](../assets/banner_en.png)
+
+A Rust library for [Minecraft: Java Edition](https://www.minecraft.net) world generation. Repeats the generation of the vanilla server block for block, creates chunks in memory from a version and a seed and pre-generates areas of existing worlds, writing them to Anvil region files.
+
+## Contents
+
+- **Getting started**
+  - [Features](#features)
+  - [Supported versions](#supported-versions)
+  - [Requirements](#requirements)
+  - [Installation](#installation)
+- **Generation**
+  - [Generating chunks in memory](#generating-chunks-in-memory)
+  - [Pre-generating a world](#pre-generating-a-world)
+  - [Lower-level API](#lower-level-api)
+- **Reference**
+  - [What is not implemented](#what-is-not-implemented)
+  - [Performance](#performance)
+- **Development**
+  - [Development](#development)
+  - [Data sources](#data-sources)
+  - [World format notes](#world-format-notes)
+- [Project structure](#project-structure)
+
+## Features
+
+**Generation**
+
+- **Biomes** - multi-noise sources with the Overworld and Nether presets, The End, fixed and checkerboard sources.
+- **Terrain** - noise fill, aquifers, surface rules, ore veins, caves and canyons, heightmaps.
+- **Structures** - starts and references of every structure type: jigsaw structures (villages, ancient cities, trial chambers, bastions, ...), strongholds with their rings, mineshafts, fortresses, monuments, mansions, End cities and the rest.
+- **Terrain adaptation** - the beardifier: terrain under villages, ancient cities and other structures is shaped like in vanilla.
+- **Features** - the whole `features` step: every placed feature (ores, trees, lakes, geodes, ...), structure pieces with processors, block entities with loot tables, scheduled ticks.
+- **Structure mobs** - villagers, iron golems, cats and farm animals in villages, piglins in bastions, drowned in ocean ruins, illagers in mansions and the rest, finalized like vanilla (`Mob.finalizeSpawn`): variants by biome, villager types, equipment, enchantments, chicken and zombie nautilus jockeys.
+
+**Worlds**
+
+- **Pre-generation** - `World` opens a server or world folder and generates an area in parallel, with progress, pause, resume after a restart and map previews.
+- **Paper worlds** - the settings and the seed of every dimension, the structure seeds of `spigot.yml`, `feature-seeds` and `generate-flat-bedrock` of Paper, worlds created by plugins.
+- **Vanilla data at runtime** - worldgen JSON and structure templates are read from the official server jar, together with the world's own data packs.
+- **Vanilla formats** - chunk NBT, Anvil region files (`.mca` / `.mcc`), NBT reading and writing.
+
+**Accuracy and speed**
+
+- **Verified against vanilla** - the tests run the real server classes and compare the results bit for bit.
+- **Performance** - use [the benchmark](#performance) to measure terrain generation on your hardware.
+
+> [!NOTE]
+> Tests compare individual generation steps with vanilla. Decoration order and unseeded entity values can vary between runs.
 
 ## Supported versions
 
@@ -11,43 +59,6 @@ A Rust library for Minecraft Java Edition world generation. Generate individual 
 | 26.3 | `5023` | `V26_3` | 0.1.0 |
 
 One library supports them all: the version is an ordinary value, so a program can work with several versions at once.
-
-> [!NOTE]
-> Tests compare individual generation steps with vanilla. Decoration order and unseeded entity values can vary between runs.
-
-## Contents
-
-- **Setup**
-  - [Features](#features)
-  - [Requirements](#requirements)
-  - [Installation](#installation)
-- **Generation**
-  - [Generating chunks in memory](#generating-chunks-in-memory)
-  - [Pre-generating a world](#pre-generating-a-world)
-  - [Lower-level API](#lower-level-api)
-- **Reference**
-  - [What is not implemented](#what-is-not-implemented)
-  - [Performance](#performance)
-- **Project details**
-  - [Development](#development)
-  - [Data sources](#data-sources)
-  - [World format notes](#world-format-notes)
-  - [License](#license)
-  - [Project structure](#project-structure)
-
-## Features
-
-- **Biomes** - multi-noise sources with the Overworld and Nether presets, The End, fixed and checkerboard sources.
-- **Terrain** - noise fill, aquifers, surface rules, ore veins, caves and canyons, heightmaps.
-- **Structures** - starts and references of every structure type: jigsaw structures (villages, ancient cities, trial chambers, bastions, ...), strongholds with their rings, mineshafts, fortresses, monuments, mansions, End cities and the rest.
-- **Terrain adaptation** - the beardifier: terrain under villages, ancient cities and other structures is shaped like in vanilla.
-- **Features** - the whole `features` step: every placed feature (ores, trees, lakes, geodes, ...), structure pieces with processors, block entities with loot tables, scheduled ticks.
-- **Structure mobs** - villagers, iron golems, cats and farm animals in villages, piglins in bastions, drowned in ocean ruins, illagers in mansions and the rest, finalized like vanilla (`Mob.finalizeSpawn`): variants by biome, villager types, equipment, enchantments, chicken and zombie nautilus jockeys.
-- **Vanilla data at runtime** - worldgen JSON and structure templates are read from the official server jar, together with the world's own data packs.
-- **Vanilla formats** - chunk NBT, Anvil region files (`.mca` / `.mcc`), NBT reading and writing.
-- **Verified against vanilla** - the tests run the real server classes and compare the results bit for bit.
-- **Pre-generation** - `World` opens a server or world folder and generates an area in parallel, with progress, pause, resume after a restart and map previews.
-- **Performance** - use [the benchmark](#performance) to measure terrain generation on your hardware.
 
 ## Requirements
 
@@ -61,15 +72,15 @@ One library supports them all: the version is an ordinary value, so a program ca
 
 ```toml
 [dependencies]
-chunker-worldgen = "0.3.0"
+chunker-worldgen = "0.3.1"
 ```
 
 Add any crates you import directly to the same `[dependencies]` section. The lower-level example also uses `serde_json`.
 
 ```toml
-chunker-data = "0.3.0"
-chunker-anvil = "0.3.0"
-chunker-nbt = "0.3.0"
+chunker-data = "0.3.1"
+chunker-anvil = "0.3.1"
+chunker-nbt = "0.3.1"
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 ```
 
@@ -161,6 +172,18 @@ options.server_jar = Some("server.jar".into());
 - `server_jar`, `cache_dir`, `allow_download` - where the vanilla data comes from.
 
 `WorldOptions` has the same `structures` option for existing worlds.
+
+Paper servers keep seeds and some settings per dimension. `World` reads them by itself, for a `Generator` set them with `with_overrides`:
+
+```rust
+use chunker_data::Identifier;
+use chunker_worldgen::DimensionOverrides;
+
+let mut nether = DimensionOverrides::default();
+nether.seed = Some(678);
+nether.structure_salts.insert(Identifier::vanilla("nether_complexes"), 1010);
+let generator = generator.with_overrides([(Identifier::vanilla("the_nether"), nether)]);
+```
 
 ## Pre-generating a world
 
@@ -479,7 +502,7 @@ In a separate check that created a new world at each server launch, Chunky alone
 </details>
 
 > [!IMPORTANT]
-> Paper 26.3 build 277 stored generation settings per dimension. chunker could not open that layout directly. For these tests only, a copy of the Overworld settings was placed at the vanilla world-level path in disposable copies. chunker skipped the unsupported `paper` data pack.
+> Paper 26.3 build 277 stored generation settings per dimension. chunker-worldgen before 0.3.1 could not open that layout. For these tests only, a copy of the Overworld settings was placed at the vanilla world-level path in disposable copies. chunker skipped the unsupported `paper` data pack.
 
 ### Pre-generation with 24 threads
 
@@ -710,17 +733,11 @@ The Overworld and Nether parameter lists are built in code by vanilla too. They 
 ## World format notes
 
 - Dimensions are stored in `<world>/dimensions/<namespace>/<path>/region`, the Overworld included.
-- World generation settings are in `<world>/data/minecraft/world_gen_settings.dat`. Older worlds kept them in `level.dat`.
+- World generation settings are in `<world>/data/minecraft/world_gen_settings.dat`. Older worlds kept them in `level.dat`. Paper keeps a copy per dimension in `<world>/dimensions/<namespace>/<path>/data/minecraft/`, `World` reads those too, with a seed per dimension.
 - Chunk statuses: `empty`, `structure_starts`, `structure_references`, `noise_biomes`, `biomes`, `terrain`, `features`, `initialize_light`, `light`, `spawn`, `full`. The `terrain` step replaced `noise`, `surface` and `carvers`. `noise_biomes` exists since 26.4.
 - Since 26.4 a chunk stores its status in `status` (`Status` before) and biomes per block (per 4x4x4 blocks before).
 - A default block state in a palette is written as the bare block id, any other state as `{"id": ..., "properties": {...}}`. A palette that mixes both wraps the strings as `{"": "minecraft:stone"}`.
 - Chunks of 256 sectors or more are written to `c.<x>.<z>.mcc` next to the region file.
-
-## License
-
-MIT or Apache-2.0, at your option. See [LICENSE-MIT](../../LICENSE-MIT) and [LICENSE-APACHE](../../LICENSE-APACHE).
-
-Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.
 
 ## Project structure
 
