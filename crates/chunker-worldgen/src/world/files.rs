@@ -447,12 +447,18 @@ mod tests {
         let mut lock: libc::flock = unsafe { std::mem::zeroed() };
         lock.l_type = libc::F_WRLCK as _;
         lock.l_whence = libc::SEEK_SET as _;
-        assert_eq!(
-            unsafe { libc::fcntl(server.as_raw_fd(), libc::F_SETLK, &lock) },
-            0
-        );
+        // A process loses such a lock when it closes any handle of the file, and here the "server" is
+        // this very process: take the lock again before each look.
+        let start = || {
+            assert_eq!(
+                unsafe { libc::fcntl(server.as_raw_fd(), libc::F_SETLK, &lock) },
+                0
+            )
+        };
         let mut files = WorldFiles::open(&dir).unwrap();
+        start();
         assert!(files.is_in_use());
+        start();
         assert!(files.lock().is_err());
         drop(server);
         files.lock().unwrap();
