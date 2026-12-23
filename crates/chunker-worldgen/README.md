@@ -2,7 +2,13 @@
 
 A Rust library for Minecraft Java Edition world generation. Generate individual chunks in memory or pre-generate an area of an existing world and save it as Anvil region files.
 
-Supports **Minecraft Java Edition 26.3, 26.4 and 26.4.1**.
+## Supported versions
+
+| Minecraft Java Edition | Data version | `McVersion` | Since |
+|---|---|---|---|
+| 26.4.1 | `5141` | `V26_4_1` | 0.3.0 |
+| 26.4 | `5136` | `V26_4` | 0.3.0 |
+| 26.3 | `5023` | `V26_3` | 0.1.0 |
 
 > [!NOTE]
 > This is an unofficial project. It is not affiliated with or endorsed by Mojang or Microsoft.

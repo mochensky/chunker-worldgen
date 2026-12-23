@@ -2,10 +2,18 @@
 
 A Rust library for Minecraft Java Edition world generation. Generate individual chunks in memory or pre-generate an area of an existing world and save it as Anvil region files.
 
-Supports **Minecraft Java Edition 26.3, 26.4 and 26.4.1** in one library: the version is an ordinary value, so a program can work with several versions at once.
+## Supported versions
+
+| Minecraft Java Edition | Data version | `McVersion` | Since |
+|---|---|---|---|
+| 26.4.1 | `5141` | `V26_4_1` | 0.3.0 |
+| 26.4 | `5136` | `V26_4` | 0.3.0 |
+| 26.3 | `5023` | `V26_3` | 0.1.0 |
+
+One library supports them all: the version is an ordinary value, so a program can work with several versions at once.
 
 > [!NOTE]
-> The supported data versions are `5023` (26.3), `5136` (26.4) and `5141` (26.4.1). Tests compare individual generation steps with vanilla. Decoration order and unseeded entity values can vary between runs.
+> Tests compare individual generation steps with vanilla. Decoration order and unseeded entity values can vary between runs.
 
 ## Contents
 
@@ -424,6 +432,8 @@ A decorated chunk needs its neighbours: it is decorated together with the 8 chun
 
 ### chunker vs. Chunky
 
+Measured on Minecraft 26.3 with chunker built on chunker-worldgen 0.2.1. Version 0.3.0 has not been measured this way yet.
+
 On the same 4,225 Overworld chunks with 24 workers, **chunker cut the time spent generating on a running server by 42%**, from 6.99 s to 4.08 s. Including the offline step, the total time to `full` fell from 6.99 s to 6.81 s.
 
 | Metric | [Chunky on Paper](https://modrinth.com/plugin/chunky/version/IGu4woND) | chunker | chunker `--terrain-only` |
@@ -473,106 +483,78 @@ In a separate check that created a new world at each server launch, Chunky alone
 
 ### Pre-generation with 24 threads
 
-On a Ryzen 9 9900X, chunker generated **1,875 chunks/s** in terrain-only mode and **1,287 chunks/s** in the default mode. Skipping decoration increased median job throughput by **46%**.
+On a Ryzen 9 9900X, a job wrote **1,512 chunks/s** in a 26.4.1 world and **1,485 chunks/s** in a 26.3 world, structures, features and region files included.
 
-| Mode | Median chunks/s | Work left for the server |
-|---|---:|---|
-| `--terrain-only` | **1,875** | Place structure pieces, ores, trees and other features, then handle lighting and initial mob spawning |
-| Default | **1,287** | Handle lighting and initial mob spawning |
+| chunker-worldgen | Minecraft | Default, chunks/s | Terrain only, chunks/s |
+|---|---|---:|---:|
+| 0.3.0 | 26.4.1 | **1,512** | **2,068** |
+| 0.3.0 | 26.3 | **1,485** | **2,020** |
+| 0.2.1 | 26.3 | 1,284 | 1,843 |
 
-These are the final rates reported by `chunker generate` across nine jobs per mode, including region writes. With process startup and shutdown included, the medians were 1,788 and 1,239 chunks/s, respectively.
+Default jobs save chunks at `features` and leave lighting and initial mob spawning to the server. Terrain-only jobs (`decorate: false`) also leave it structure pieces, ores, trees and other features.
 
-**Overworld results by area**
+**Results by area**
 
-| Center in blocks (X, Z) | Terrain only, chunks/s | Default, chunks/s |
-|---|---:|---:|
-| `0,0` | 1,875 | 1,218 |
-| `5120,-3072` | 2,083 | 1,539 |
-| `-8192,6144` | 1,737 | 1,287 |
+| Center in blocks (X, Z) | Default, 0.2.1 on 26.3 | Default, 0.3.0 on 26.3 | Default, 0.3.0 on 26.4.1 | Terrain only, 0.2.1 on 26.3 | Terrain only, 0.3.0 on 26.3 | Terrain only, 0.3.0 on 26.4.1 |
+|---|---:|---:|---:|---:|---:|---:|
+| `0,0` | 1,158 | 1,323 | 1,407 | 1,843 | 2,020 | 2,005 |
+| `5120,-3072` | 1,680 | 1,827 | 1,916 | 2,277 | 2,393 | 2,601 |
+| `-8192,6144` | 1,284 | 1,485 | 1,512 | 1,758 | 1,871 | 1,962 |
 
-Each row shows the median of three runs per mode. The headline uses all nine runs per mode. Each run started with an empty region directory and minimal world metadata for Minecraft 26.3, the vanilla normal preset, seed `12345` and structures enabled. Tests used the Windows x86-64 [chunker release build](https://github.com/mochensky/chunker/tree/d168441164215817663e0f1afc1e613af9935744) built with `cargo build --locked --release` and a local server JAR.
+The first table shows medians of nine runs, the second medians of three. The versions took turns, each run in a new process with a fresh copy of an empty world: vanilla normal preset, seed `12345`, structures enabled. A job covers 64×64 chunks (radius 512) with 24 threads. The timer runs from the start of the job until its region files are saved. Opening the world and setting up the dimension are excluded. Default jobs also save a one-chunk border of terrain chunks, which the rates don't count.
 
-A 512-block radius here covers a 64×64 square of chunks. All 4,096 target chunks were saved and none were skipped. The default mode also saved a one-chunk border of 260 terrain chunks for features crossing the boundary. The rates count only target chunks. Terrain-only mode still computes structure starts and references so the server can place the pieces later.
-
-To repeat the jobs, use a fresh copy of the same empty test world for each command and change `--center` for each row.
-
-`--threads 0` uses all available logical CPUs, which was 24 in this test.
+To repeat it, stop the server and use a fresh copy of an empty world for each run:
 
 ```bash
-chunker --path /path/to/world-a generate --center=0,0 --radius 512 --threads 0 --terrain-only
-chunker --path /path/to/world-b generate --center=0,0 --radius 512 --threads 0
+cargo run --release --example bench_world -- /path/to/world 5120 -3072 512 24
+cargo run --release --example bench_world -- /path/to/world 5120 -3072 512 24 terrain
 ```
 
 ### Single-thread comparison with Java
 
-On a Ryzen 9 9900X, the Rust terrain benchmark generated **1.52 times as many chunks per second** as the Java oracle. Both ran one generation thread over the same 400 Overworld chunks. The table shows medians across five runs.
+On a Ryzen 9 9900X, the Rust terrain benchmark generated **1.60 times as many chunks per second** as the Java oracle on 26.4 and **1.57 times** as many on 26.3. Both ran one generation thread over the same 400 Overworld chunks. The table shows medians of five runs.
 
-| Implementation | Median time per chunk | Chunks/s |
-|---|---:|---:|
-| chunker-worldgen 0.2.1 (Rust) | **5.17 ms** | **194** |
-| Minecraft 26.3 (Java oracle) | 7.85 ms | 127 |
+| Minecraft | Implementation | Median time per chunk | Chunks/s |
+|---|---|---:|---:|
+| 26.4 | chunker-worldgen 0.3.0 (Rust) | **4.26 ms** | **235** |
+| 26.4 | Java oracle | 6.81 ms | 147 |
+| 26.3 | chunker-worldgen 0.3.0 (Rust) | **5.02 ms** | **199** |
+| 26.3 | chunker-worldgen 0.2.1 (Rust) | 5.26 ms | 190 |
+| 26.3 | Java oracle | 7.88 ms | 127 |
 
 The Java oracle calls the vanilla server classes through reflection and builds temporary neighbor chunks. These numbers include that overhead and exclude structures, decoration, lighting and disk writes. Full server and Chunky throughput can differ.
 
 **Test setup**
 
 - Windows x86-64, AMD Ryzen 9 9900X, Rust 1.99.0 (release profile), Temurin 25.0.3 with a 2 GB maximum heap.
-- Minecraft 26.3, Overworld, seed `12345`, chunk coordinates X from `300` to `319` and Z from `-200` to `-181`. Each pass visits all 400 chunks in row order.
+- Overworld, seed `12345`, chunk coordinates X from `300` to `319` and Z from `-200` to `-181`. Each pass visits all 400 chunks in row order.
 - Both paths resolve biomes for a 3×3 neighborhood, fill terrain, apply surface rules and carve caves. The Rust benchmark reuses the terrain generator. The Java oracle constructs a generator per chunk and uses the original server classes.
-- The timer excludes startup, registry loading and console output. Java runs two warm-up passes before five timed passes in the same JVM. Rust runs five separate release processes. The ratio uses median time per chunk before rounding throughput.
+- The timer excludes startup, registry loading and console output. Java runs two warm-up passes before five timed passes in the same JVM. Rust runs five separate release processes.
 
-| Run | 1 | 2 | 3 | 4 | 5 |
+All runs in ms/chunk, sorted:
+
+| Benchmark | 1 | 2 | 3 | 4 | 5 |
 |---|---:|---:|---:|---:|---:|
-| Rust (ms/chunk) | 5.03 | 5.00 | 5.21 | 5.36 | 5.17 |
-| Java (ms/chunk) | 7.94 | 7.87 | 7.81 | 7.83 | 7.85 |
+| 26.4, Rust 0.3.0 | 4.02 | 4.03 | 4.26 | 4.34 | 4.42 |
+| 26.4, Java | 6.70 | 6.77 | 6.81 | 6.81 | 6.82 |
+| 26.3, Rust 0.3.0 | 4.77 | 4.85 | 5.02 | 5.08 | 5.08 |
+| 26.3, Rust 0.2.1 | 5.01 | 5.18 | 5.26 | 5.29 | 5.47 |
+| 26.3, Java | 7.83 | 7.84 | 7.88 | 8.18 | 8.71 |
 
 <details>
 <summary>Reproduce the benchmark on Windows</summary>
 
-Use [the measured revision](https://github.com/mochensky/chunker-worldgen/tree/f9296e3420257d7baabc72f998d79071e7bace0a) with Rust and JDK 25 on your PATH. Save the following file as `TerrainBench.java` in the repository root. It calls [Oracle.buildTerrain](https://github.com/mochensky/chunker-worldgen/blob/f9296e3420257d7baabc72f998d79071e7bace0a/tools/oracle/src/chunker/oracle/Oracle.java) with the same coordinates as [bench_terrain.rs](https://github.com/mochensky/chunker-worldgen/blob/f9296e3420257d7baabc72f998d79071e7bace0a/crates/chunker-worldgen/examples/bench_terrain.rs).
-
-```java
-package chunker.oracle;
-
-import net.minecraft.SharedConstants;
-import net.minecraft.server.Bootstrap;
-
-public final class TerrainBench {
-    static volatile Object sink;
-
-    public static void main(String[] args) throws Exception {
-        SharedConstants.tryDetectVersion();
-        Bootstrap.bootStrap();
-        var load = Oracle.class.getDeclaredMethod("loadRegistries");
-        load.setAccessible(true);
-        load.invoke(null);
-        for (int pass = -2; pass < 5; pass++) {
-            long start = System.nanoTime();
-            for (int i = 0; i < 400; i++) {
-                sink = Oracle.buildTerrain(12345L, "overworld", "minecraft:overworld",
-                    300 + i % 20, -200 + i / 20, "carvers", -64, 384);
-            }
-            double seconds = (System.nanoTime() - start) / 1e9;
-            System.out.printf(java.util.Locale.ROOT,
-                "pass %d: %.4f s, %.2f ms/chunk, %.1f chunks/s%n",
-                pass + 1, seconds, seconds * 2.5, 400 / seconds);
-        }
-        System.exit(0);
-    }
-}
-```
-
-Run these commands in PowerShell from the repository root. If the vanilla files are already available, skip the first command.
+[TerrainBench.java](../../tools/oracle/src/common/chunker/oracle/TerrainBench.java) and [bench_terrain.rs](../../crates/chunker-worldgen/examples/bench_terrain.rs) generate the same chunks. Put Rust and JDK 25 on your PATH and run these commands in PowerShell from the repository root. If the vanilla files are already available, skip `cargo xtask vanilla`.
 
 ```powershell
-cargo xtask vanilla
-cargo xtask oracle
+$version = "26.4"
+cargo xtask vanilla --version $version
+cargo xtask oracle --version $version
 cargo build --locked --release --example bench_terrain
-$build = (Resolve-Path tools/oracle/build).Path
-$cp = ".;$build;" + (Get-Content "$build/classpath.txt" -Raw).Trim()
-javac -cp $cp -d target TerrainBench.java
-java -Xmx2g -cp "target;$cp" chunker.oracle.TerrainBench
-1..5 | ForEach-Object { & ./target/release/examples/bench_terrain.exe 400 }
+$build = (Resolve-Path "tools/oracle/build/$version").Path
+$cp = "$build;" + (Get-Content "$build/classpath.txt" -Raw).Trim()
+java -Xmx2g -cp $cp chunker.oracle.TerrainBench
+1..5 | ForEach-Object { & ./target/release/examples/bench_terrain.exe 400 $version }
 ```
 
 </details>
@@ -749,7 +731,7 @@ Not an official Minecraft product. Not approved by or associated with Mojang or 
 │   │   └── data/<version>/      - embedded tables
 │   ├── chunker-nbt/             - NBT reader and writer
 │   └── chunker-worldgen/
-│       ├── examples/            - pregenerate, terrain, read_region, bench_terrain
+│       ├── examples/            - pregenerate, terrain, read_region, bench_terrain, bench_world
 │       ├── src/
 │       │   ├── biome/           - Climate, biome sources, OverworldBiomeBuilder, BiomeManager
 │       │   ├── chunk/           - ProtoChunk, LevelChunkSection, Heightmap, chunk serialization

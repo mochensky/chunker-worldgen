@@ -2,7 +2,13 @@
 
 A Rust library for Minecraft world generation. Generate individual chunks in memory or write an area of an existing world to Anvil region files. For a ready-to-use command-line tool and web interface, see [chunker](https://github.com/mochensky/chunker).
 
-Supports **Minecraft Java Edition 26.3, 26.4 and 26.4.1**.
+## Supported versions
+
+| Minecraft Java Edition | Data version | `McVersion` | Since |
+|---|---|---|---|
+| 26.4.1 | `5141` | `V26_4_1` | 0.3.0 |
+| 26.4 | `5136` | `V26_4` | 0.3.0 |
+| 26.3 | `5023` | `V26_3` | 0.1.0 |
 
 ## Documentation
 
@@ -49,7 +55,38 @@ See [Limitations](README/en/README.md#what-is-not-implemented) for unsupported w
 
 ## Benchmarks
 
+### Pre-generation (24 threads)
+
+A job generates and saves finished Overworld chunks: terrain, structures and features, without lighting.
+
+| chunker-worldgen | Minecraft | Chunks/s | Terrain only, chunks/s |
+|---|---|---:|---:|
+| **0.3.0** | 26.4.1 | **1,512** | **2,068** |
+| **0.3.0** | 26.3 | **1,485** | **2,020** |
+| 0.2.1 | 26.3 | 1,284 | 1,843 |
+
+Medians of nine runs over three areas of 4,096 chunks on a Ryzen 9 9900X.
+
+[View the results by area](README/en/README.md#pre-generation-with-24-threads)
+
+### Terrain generation in Rust and Java
+
+On the same 400 Overworld chunks the Rust benchmark processed **1.60x as many chunks per second** as the Java test harness on 26.4 and **1.57x** as many on 26.3.
+
+| Minecraft | Implementation | Median time per chunk | Chunks/s |
+|---|---|---:|---:|
+| 26.4 | chunker-worldgen 0.3.0 | **4.26 ms** | **235** |
+| 26.4 | Java oracle | 6.81 ms | 147 |
+| 26.3 | chunker-worldgen 0.3.0 | **5.02 ms** | **199** |
+| 26.3 | Java oracle | 7.88 ms | 127 |
+
+Medians of five single-threaded runs on a Ryzen 9 9900X. The Java harness uses reflection and builds temporary neighbor chunks. This test excludes structures, decoration, lighting and disk writes.
+
+[Reproduce the terrain benchmark](README/en/README.md#single-thread-comparison-with-java)
+
 ### chunker vs. Chunky (24 workers)
+
+Measured on Minecraft 26.3 with chunker built on chunker-worldgen 0.2.1.
 
 [chunker](https://github.com/mochensky/chunker) uses this library for offline generation. It processed **1,545 vs. 605 chunks/s** on the same 4,225 Overworld chunks. chunker saves decorated chunks offline. Chunky runs inside Paper and finishes lighting and initial mob spawning in the same pass.
 
@@ -64,19 +101,6 @@ See [Limitations](README/en/README.md#what-is-not-implemented) for unsupported w
 Medians of three runs on a Ryzen 9 9900X with 24 workers, using adapted copies of a Paper world. Timings exclude server startup and shutdown.
 
 [View the Chunky test setup](README/en/README.md#chunker-vs-chunky)
-
-### Terrain generation in Rust and Java
-
-The Rust benchmark processed **1.52x as many chunks per second** as the Java test harness on the same 400 Overworld chunks.
-
-| Implementation | Median time per chunk | Chunks/s |
-|---|---:|---:|
-| chunker-worldgen 0.2.1 | **5.17 ms** | **194** |
-| Minecraft 26.3 via the Java oracle | 7.85 ms | 127 |
-
-Medians of five single-threaded runs on a Ryzen 9 9900X. The Java harness uses reflection and builds temporary neighbor chunks. This test excludes structures, decoration, lighting and disk writes.
-
-[Reproduce the terrain benchmark](README/en/README.md#single-thread-comparison-with-java)
 
 ## License
 
