@@ -216,11 +216,16 @@ impl Job {
         let total_chunks = spec.total_chunks();
         let total_regions = spec.regions().len() as u64;
         let (completed, generated, skipped) = match resume {
-            Some(f) => (
-                f.completed_regions.into_iter().collect(),
-                f.generated_chunks,
-                f.skipped_chunks,
-            ),
+            Some(f) => {
+                // The chunks of unfinished regions are looked at again: only the finished ones count.
+                let completed: BTreeSet<(i32, i32)> = f.completed_regions.into_iter().collect();
+                let done: u64 = completed
+                    .iter()
+                    .map(|&(x, z)| spec.region_chunks(RegionPos::new(x, z)).count() as u64)
+                    .sum();
+                let skipped = f.skipped_chunks.min(done);
+                (completed, done - skipped, skipped)
+            }
             None => (BTreeSet::new(), 0, 0),
         };
         Arc::new(Job {
