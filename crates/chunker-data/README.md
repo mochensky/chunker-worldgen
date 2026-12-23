@@ -2,7 +2,7 @@
 
 Data packs, block registries and server JAR lookup for [chunker-worldgen](https://github.com/mochensky/chunker-worldgen).
 
-Only **Minecraft Java Edition 26.3** is currently supported. Support for other versions is planned.
+Supports **Minecraft Java Edition 26.3, 26.4 and 26.4.1**.
 
 ## Features
 
@@ -24,7 +24,7 @@ The block tables are embedded in the crate. Generation also needs the vanilla da
 use chunker_data::{McVersion, blocks::BlockRegistry};
 
 fn main() {
-    let version = McVersion::V26_3;
+    let version = McVersion::V26_4;
     let _blocks = BlockRegistry::for_version(version);
     println!("{}", version.data_version());
 }

@@ -2,10 +2,10 @@
 
 A Rust library for Minecraft Java Edition world generation. Generate individual chunks in memory or pre-generate an area of an existing world and save it as Anvil region files.
 
-Only **Minecraft Java Edition 26.3** is currently supported. Support for other versions is planned.
+Supports **Minecraft Java Edition 26.3, 26.4 and 26.4.1** in one library: the version is an ordinary value, so a program can work with several versions at once.
 
 > [!NOTE]
-> The supported data version is `5023`. Tests compare individual generation steps with vanilla. Decoration order and unseeded entity values can vary between runs.
+> The supported data versions are `5023` (26.3), `5136` (26.4) and `5141` (26.4.1). Tests compare individual generation steps with vanilla. Decoration order and unseeded entity values can vary between runs.
 
 ## Contents
 
@@ -14,6 +14,7 @@ Only **Minecraft Java Edition 26.3** is currently supported. Support for other v
   - [Requirements](#requirements)
   - [Installation](#installation)
 - **Generation**
+  - [Generating chunks in memory](#generating-chunks-in-memory)
   - [Pre-generating a world](#pre-generating-a-world)
   - [Lower-level API](#lower-level-api)
 - **Reference**
@@ -100,7 +101,58 @@ chunker-data = { path = "../chunker-worldgen/crates/chunker-data" }
 ```
 
 > [!TIP]
-> Start with `World` and `JobSpec` for existing worlds. Use the lower-level modules when you need to control individual generation steps.
+> Start with `Generator` for chunks in memory and with `World` and `JobSpec` for existing worlds. Use the lower-level modules when you need to control individual generation steps.
+
+## Generating chunks in memory
+
+`Generator` needs a version and a seed, no world folder. The vanilla server JAR is downloaded from Mojang into `server-jars/` on the first run.
+
+```rust
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use chunker_data::McVersion;
+    use chunker_worldgen::{Detail, Generator, GeneratorOptions};
+
+    let generator = Generator::new(GeneratorOptions::new(McVersion::V26_4, 12345))?;
+    let overworld = generator.dimension("minecraft:overworld")?;
+
+    for chunk in overworld.generate(0..=3, 0..=3, Detail::Features) {
+        let block = chunk.blocks.describe(chunk.get_block(chunk.x * 16, 62, chunk.z * 16));
+        println!("{} {}: {block}", chunk.x, chunk.z);
+    }
+    Ok(())
+}
+```
+
+`generate` takes ranges of chunk coordinates and works on all cores. One call for a large area costs less than many small ones, because decoration also needs the chunks around the area. `overworld.chunk_nbt(&chunk)` returns the NBT that the server stores in region files.
+
+`Detail` says how far the chunks are taken:
+
+| `Detail` | Result |
+|---|---|
+| `Features` | the finished chunk: terrain, ores, plants, trees, structures with loot and mobs |
+| `Terrain` | the chunk before decoration: terrain, caves, fluids and surface blocks |
+| `Surface` | only the blocks around the surface, about twice as fast as `Terrain`. Meant for maps. Deeper blocks stay air, so don't save such chunks to a world. |
+
+`GeneratorOptions` has more settings:
+
+```rust
+use chunker_data::{Identifier, McVersion, PackSource};
+use chunker_worldgen::{GeneratorOptions, StructureFilter};
+
+let mut options = GeneratorOptions::new(McVersion::V26_3, 12345);
+options.preset = Identifier::vanilla("large_biomes");
+options.structures = StructureFilter::Only(vec![Identifier::vanilla("villages")]);
+options.data_packs.push(PackSource::directory("my-world/datapacks/my_pack"));
+options.server_jar = Some("server.jar".into());
+```
+
+- `preset` - a world preset: `normal`, `large_biomes`, `amplified` or one from a data pack.
+- `structures` - `All`, `None` or `Only` the listed structures or structure sets. The remaining structures stay where vanilla puts them.
+- `data_packs` - data packs on top of the vanilla one, the last one wins.
+- `spawn` - difficulty and world time, see [Difficulty and world time](#difficulty-and-world-time).
+- `server_jar`, `cache_dir`, `allow_download` - where the vanilla data comes from.
+
+`WorldOptions` has the same `structures` option for existing worlds.
 
 ## Pre-generating a world
 
@@ -120,6 +172,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         server_jar: None,
         cache_dir: PathBuf::from("cache"),
         allow_download: true,
+        ..Default::default()
     })?;
 
     let job = world.start(JobSpec {
@@ -192,10 +245,10 @@ use std::sync::Arc;
 use chunker_data::{DataPacks, McVersion, PackSource, blocks::BlockRegistry, vanilla};
 use chunker_worldgen::registry::WorldgenRegistries;
 
-let server_dir = Path::new("vanilla/26.3");
+let server_dir = Path::new("vanilla/26.4");
 let cache_dir = Path::new("target/server-jars");
 let (seed, cx, cz) = (12345_i64, -12_i32, -56_i32);
-let version = McVersion::V26_3;
+let version = McVersion::V26_4;
 let jar = vanilla::locate(version, None, Some(server_dir), cache_dir, true)?;
 
 let mut packs = DataPacks::new();
@@ -223,7 +276,7 @@ use chunker_worldgen::terrain::TerrainGenerator;
 let biomes = BiomeRegistry::load(&registries.packs)?;
 let env = BlockEnv::load(&registries)?;
 let settings = registries.noise_settings(&Identifier::vanilla("overworld"))?;
-let random_state = Arc::new(RandomState::new(registries.clone(), seed, false));
+let random_state = Arc::new(RandomState::new(registries.clone(), seed, &settings));
 let source = Arc::new(BiomeSource::parse(
     &registries,
     &biomes,
@@ -253,7 +306,7 @@ let neighbors = NeighborBiomes {
 };
 
 let mut chunk = ProtoChunk::new(env.clone(), cx, cz, -64, 384);
-chunk.fill_biomes(&resolvers[4]);
+generator.fill_biomes(&mut chunk, &neighbors);
 chunk.status = ChunkStatus::Biomes;
 generator.build_terrain(&mut chunk, &neighbors);
 chunk.status = ChunkStatus::Terrain;
@@ -287,10 +340,10 @@ A server that opens the world continues generating saved chunks from their statu
 ### Step 5: Run the example
 
 ```bash
-cargo run --release --example terrain -- 12345 -12 -56 target/terrain-example
+cargo run --release --example terrain -- 12345 -12 -56 target/terrain-example 26.3
 ```
 
-All arguments are optional. With the defaults you will see:
+All arguments are optional; without a version the latest one is used. The command above prints:
 
 ```
 chunk  -12  -56: surface at y=70   minecraft:grass_block[snowy=false]
@@ -345,7 +398,9 @@ let region = Region::load(region_dir, RegionPos::new(x, z))?;
 for index in 0..1024 {
     let Some(raw) = region.get(index) else { continue };
     let nbt = raw.decode_nbt()?;
-    println!("{index}: {}", nbt.get_str("Status").unwrap_or("?"));
+    // `Status` up to 26.3
+    let status = nbt.get_str("status").or(nbt.get_str("Status"));
+    println!("{index}: {}", status.unwrap_or("?"));
 }
 ```
 
@@ -510,14 +565,14 @@ public final class TerrainBench {
 Run these commands in PowerShell from the repository root. If the vanilla files are already available, skip the first command.
 
 ```powershell
-cargo xtask vanilla
-cargo xtask oracle
+cargo xtask vanilla --version 26.3
+cargo xtask oracle --version 26.3
 cargo build --locked --release --example bench_terrain
-$build = (Resolve-Path tools/oracle/build).Path
+$build = (Resolve-Path tools/oracle/build/26.3).Path
 $cp = ".;$build;" + (Get-Content "$build/classpath.txt" -Raw).Trim()
 javac -cp $cp -d target TerrainBench.java
 java -Xmx2g -cp "target;$cp" chunker.oracle.TerrainBench
-1..5 | ForEach-Object { & ./target/release/examples/bench_terrain.exe 400 }
+1..5 | ForEach-Object { & ./target/release/examples/bench_terrain.exe 400 26.3 }
 ```
 
 </details>
@@ -527,12 +582,14 @@ java -Xmx2g -cp "target;$cp" chunker.oracle.TerrainBench
 ### Setup
 
 ```bash
-cargo xtask vanilla    # download the 26.3 server, extract its data, run the datagen reports, decompile it
-cargo xtask oracle     # compile the Java oracle against the server jar
+cargo xtask vanilla --version 26.4    # download the server, extract its data, run the datagen reports, decompile it
+cargo xtask oracle --version 26.4     # compile the Java oracle against the server jar
 cargo test --release --workspace
 ```
 
-`cargo xtask vanilla` puts everything into `vanilla/26.3/` (excluded from git): the server jar and libraries, the extracted `data/`, the datagen reports and the decompiled sources in `src/`.
+Run the first two commands for `26.3` and `26.4`. The tests of a version are skipped when its files are missing.
+
+`cargo xtask vanilla` puts everything into `vanilla/<version>/` (excluded from git): the server jar and libraries, the extracted `data/`, the datagen reports and the decompiled sources in `src/`.
 
 > [!IMPORTANT]
 > Keep the downloaded Mojang code and data out of Git.
@@ -540,8 +597,8 @@ cargo test --release --workspace
 Two more commands regenerate the tables embedded in `crates/chunker-data/data/<version>/`:
 
 ```bash
-cargo xtask blocks     # blocks.txt from the datagen reports
-cargo xtask extract    # the other tables, via the oracle
+cargo xtask blocks --version 26.4     # blocks.txt from the datagen reports
+cargo xtask extract --version 26.4    # the other tables, via the oracle
 ```
 
 ### Tests
@@ -555,6 +612,8 @@ cargo xtask extract    # the other tables, via the oracle
 | `oracle_terrain` | noise fill, surface rules and carvers in the Overworld, the Nether and the End |
 | `oracle_structures` | stronghold rings, every structure start with its pieces |
 | `oracle_beardifier` | the beard kernel, terrain under structures that adapt it |
+| `oracle_java` | iteration order of `java.util.HashSet` |
+| `generator` | chunks in memory: areas, the structure filter, `Detail::Surface` against the whole terrain (no Java) |
 | `oracle_features` | feature order, decorated chunks in sample biomes, structure pieces, full decoration |
 
 Entities are compared as complete NBT: both sides are loaded and saved again by the vanilla classes, so defaults don't matter, only what generation set. Values vanilla draws from an unseeded random of the entity are left out of the comparison.
@@ -670,7 +729,8 @@ The Overworld and Nether parameter lists are built in code by vanilla too. They 
 
 - Dimensions are stored in `<world>/dimensions/<namespace>/<path>/region`, the Overworld included.
 - World generation settings are in `<world>/data/minecraft/world_gen_settings.dat`. Older worlds kept them in `level.dat`.
-- Chunk statuses: `empty`, `structure_starts`, `structure_references`, `biomes`, `terrain`, `features`, `initialize_light`, `light`, `spawn`, `full`. The `terrain` step replaced `noise`, `surface` and `carvers`.
+- Chunk statuses: `empty`, `structure_starts`, `structure_references`, `noise_biomes`, `biomes`, `terrain`, `features`, `initialize_light`, `light`, `spawn`, `full`. The `terrain` step replaced `noise`, `surface` and `carvers`. `noise_biomes` exists since 26.4.
+- Since 26.4 a chunk stores its status in `status` (`Status` before) and biomes per block (per 4x4x4 blocks before).
 - A default block state in a palette is written as the bare block id, any other state as `{"id": ..., "properties": {...}}`. A palette that mixes both wraps the strings as `{"": "minecraft:stone"}`.
 - Chunks of 256 sectors or more are written to `c.<x>.<z>.mcc` next to the region file.
 
@@ -686,7 +746,7 @@ Not an official Minecraft product. Not approved by or associated with Mojang or 
 ├── crates/
 │   ├── chunker-anvil/           - region files and chunk compression
 │   ├── chunker-data/            - data packs, registries and server JAR lookup
-│   │   └── data/26.3/           - embedded tables
+│   │   └── data/<version>/      - embedded tables
 │   ├── chunker-nbt/             - NBT reader and writer
 │   └── chunker-worldgen/
 │       ├── examples/            - pregenerate, terrain, read_region, bench_terrain
@@ -705,6 +765,7 @@ Not an official Minecraft product. Not approved by or associated with Mojang or 
 │       │   ├── world/           - World: opening a server or world folder, data packs, dimensions, job control
 │       │   ├── block_set.rs     - block tags as sets of states
 │       │   ├── codec.rs         - JSON number parsing
+│       │   ├── generator.rs     - Generator: chunks from a version and a seed
 │       │   ├── java.rs          - java.util.HashSet iteration order
 │       │   ├── lib.rs           - public modules and exports
 │       │   ├── preview.rs       - region previews and overview tiles

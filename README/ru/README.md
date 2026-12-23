@@ -2,10 +2,10 @@
 
 Библиотека на Rust для генерации миров Minecraft Java Edition. Позволяет создавать отдельные чанки в памяти или генерировать область существующего мира с записью в файлы Anvil.
 
-Сейчас поддерживается только **Minecraft Java Edition 26.3**. Поддержка других версий запланирована.
+Одна библиотека поддерживает **Minecraft Java Edition 26.3, 26.4 и 26.4.1**: версия - обычное значение, поэтому программа может работать сразу с несколькими версиями.
 
 > [!NOTE]
-> Поддерживается версия данных `5023`. Тесты сверяют отдельные этапы генерации с ванильным сервером. Порядок размещения объектов и случайные параметры сущностей могут отличаться между запусками.
+> Поддерживаются версии данных `5023` (26.3), `5136` (26.4) и `5141` (26.4.1). Тесты сверяют отдельные этапы генерации с ванильным сервером. Порядок размещения объектов и случайные параметры сущностей могут отличаться между запусками.
 
 ## Содержание
 
@@ -14,6 +14,7 @@
   - [Требования](#требования)
   - [Установка](#установка)
 - **Генерация**
+  - [Генерация чанков в памяти](#генерация-чанков-в-памяти)
   - [Предгенерация мира](#предгенерация-мира)
   - [Низкоуровневый API](#низкоуровневый-api)
 - **Справка**
@@ -100,7 +101,58 @@ chunker-data = { path = "../chunker-worldgen/crates/chunker-data" }
 ```
 
 > [!TIP]
-> Для работы с готовым миром начните с `World` и `JobSpec`. Низкоуровневые модули позволяют управлять отдельными этапами генерации.
+> Для чанков в памяти начните с `Generator`, для работы с готовым миром - с `World` и `JobSpec`. Низкоуровневые модули позволяют управлять отдельными этапами генерации.
+
+## Генерация чанков в памяти
+
+`Generator` нужны только версия и сид, папка мира не требуется. При первом запуске ванильный jar сервера скачивается у Mojang в `server-jars/`.
+
+```rust
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use chunker_data::McVersion;
+    use chunker_worldgen::{Detail, Generator, GeneratorOptions};
+
+    let generator = Generator::new(GeneratorOptions::new(McVersion::V26_4, 12345))?;
+    let overworld = generator.dimension("minecraft:overworld")?;
+
+    for chunk in overworld.generate(0..=3, 0..=3, Detail::Features) {
+        let block = chunk.blocks.describe(chunk.get_block(chunk.x * 16, 62, chunk.z * 16));
+        println!("{} {}: {block}", chunk.x, chunk.z);
+    }
+    Ok(())
+}
+```
+
+`generate` принимает диапазоны координат чанков и использует все ядра. Один вызов для большой области дешевле множества маленьких: для декорирования нужны и чанки вокруг области. `overworld.chunk_nbt(&chunk)` возвращает NBT, который сервер хранит в region-файлах.
+
+`Detail` определяет, до какого этапа доводятся чанки:
+
+| `Detail` | Результат |
+|---|---|
+| `Features` | готовый чанк: рельеф, руды, растения, деревья, структуры с лутом и мобами |
+| `Terrain` | чанк до декорирования: рельеф, пещеры, жидкости и блоки поверхности |
+| `Surface` | только блоки у поверхности, примерно вдвое быстрее `Terrain`. Режим для карт. Блоки глубже остаются воздухом, поэтому не сохраняйте такие чанки в мир. |
+
+В `GeneratorOptions` есть и другие настройки:
+
+```rust
+use chunker_data::{Identifier, McVersion, PackSource};
+use chunker_worldgen::{GeneratorOptions, StructureFilter};
+
+let mut options = GeneratorOptions::new(McVersion::V26_3, 12345);
+options.preset = Identifier::vanilla("large_biomes");
+options.structures = StructureFilter::Only(vec![Identifier::vanilla("villages")]);
+options.data_packs.push(PackSource::directory("my-world/datapacks/my_pack"));
+options.server_jar = Some("server.jar".into());
+```
+
+- `preset` - пресет мира: `normal`, `large_biomes`, `amplified` или пресет из датапака.
+- `structures` - `All`, `None` или `Only` с перечисленными структурами или наборами структур. Оставшиеся структуры стоят там же, где в ванилле.
+- `data_packs` - датапаки поверх ванильного, последний важнее.
+- `spawn` - сложность и время мира, см. [Сложность и время мира](#сложность-и-время-мира).
+- `server_jar`, `cache_dir`, `allow_download` - откуда берутся ванильные данные.
+
+Для существующих миров такая же настройка `structures` есть в `WorldOptions`.
 
 ## Предгенерация мира
 
@@ -120,6 +172,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         server_jar: None,
         cache_dir: PathBuf::from("cache"),
         allow_download: true,
+        ..Default::default()
     })?;
 
     let job = world.start(JobSpec {
@@ -192,10 +245,10 @@ use std::sync::Arc;
 use chunker_data::{DataPacks, McVersion, PackSource, blocks::BlockRegistry, vanilla};
 use chunker_worldgen::registry::WorldgenRegistries;
 
-let server_dir = Path::new("vanilla/26.3");
+let server_dir = Path::new("vanilla/26.4");
 let cache_dir = Path::new("target/server-jars");
 let (seed, cx, cz) = (12345_i64, -12_i32, -56_i32);
-let version = McVersion::V26_3;
+let version = McVersion::V26_4;
 let jar = vanilla::locate(version, None, Some(server_dir), cache_dir, true)?;
 
 let mut packs = DataPacks::new();
@@ -223,7 +276,7 @@ use chunker_worldgen::terrain::TerrainGenerator;
 let biomes = BiomeRegistry::load(&registries.packs)?;
 let env = BlockEnv::load(&registries)?;
 let settings = registries.noise_settings(&Identifier::vanilla("overworld"))?;
-let random_state = Arc::new(RandomState::new(registries.clone(), seed, false));
+let random_state = Arc::new(RandomState::new(registries.clone(), seed, &settings));
 let source = Arc::new(BiomeSource::parse(
     &registries,
     &biomes,
@@ -253,7 +306,7 @@ let neighbors = NeighborBiomes {
 };
 
 let mut chunk = ProtoChunk::new(env.clone(), cx, cz, -64, 384);
-chunk.fill_biomes(&resolvers[4]);
+generator.fill_biomes(&mut chunk, &neighbors);
 chunk.status = ChunkStatus::Biomes;
 generator.build_terrain(&mut chunk, &neighbors);
 chunk.status = ChunkStatus::Terrain;
@@ -287,10 +340,10 @@ region.save(output)?;
 ### Шаг 5: Запустите пример
 
 ```bash
-cargo run --release --example terrain -- 12345 -12 -56 target/terrain-example
+cargo run --release --example terrain -- 12345 -12 -56 target/terrain-example 26.3
 ```
 
-Все аргументы необязательные. Со значениями по умолчанию вы увидите:
+Все аргументы необязательные; без версии используется последняя. Команда выше выведет:
 
 ```
 chunk  -12  -56: surface at y=70   minecraft:grass_block[snowy=false]
@@ -345,7 +398,9 @@ let region = Region::load(region_dir, RegionPos::new(x, z))?;
 for index in 0..1024 {
     let Some(raw) = region.get(index) else { continue };
     let nbt = raw.decode_nbt()?;
-    println!("{index}: {}", nbt.get_str("Status").unwrap_or("?"));
+    // `Status` up to 26.3
+    let status = nbt.get_str("status").or(nbt.get_str("Status"));
+    println!("{index}: {}", status.unwrap_or("?"));
 }
 ```
 
@@ -510,14 +565,14 @@ public final class TerrainBench {
 Выполните команды в PowerShell из корня репозитория. Если файлы ванильного сервера уже подготовлены, пропустите первую команду.
 
 ```powershell
-cargo xtask vanilla
-cargo xtask oracle
+cargo xtask vanilla --version 26.3
+cargo xtask oracle --version 26.3
 cargo build --locked --release --example bench_terrain
-$build = (Resolve-Path tools/oracle/build).Path
+$build = (Resolve-Path tools/oracle/build/26.3).Path
 $cp = ".;$build;" + (Get-Content "$build/classpath.txt" -Raw).Trim()
 javac -cp $cp -d target TerrainBench.java
 java -Xmx2g -cp "target;$cp" chunker.oracle.TerrainBench
-1..5 | ForEach-Object { & ./target/release/examples/bench_terrain.exe 400 }
+1..5 | ForEach-Object { & ./target/release/examples/bench_terrain.exe 400 26.3 }
 ```
 
 </details>
@@ -527,12 +582,14 @@ java -Xmx2g -cp "target;$cp" chunker.oracle.TerrainBench
 ### Подготовка
 
 ```bash
-cargo xtask vanilla    # скачать сервер 26.3, извлечь данные, запустить отчёты datagen, декомпилировать
-cargo xtask oracle     # скомпилировать Java-оракул против jar сервера
+cargo xtask vanilla --version 26.4    # скачать сервер, извлечь данные, запустить отчёты datagen, декомпилировать
+cargo xtask oracle --version 26.4     # скомпилировать Java-оракул против jar сервера
 cargo test --release --workspace
 ```
 
-`cargo xtask vanilla` складывает всё в `vanilla/26.3/` (исключено из git): jar сервера и библиотеки, извлечённую папку `data/`, отчёты datagen и декомпилированные исходники в `src/`.
+Выполните первые две команды для `26.3` и `26.4`. Если файлов версии нет, её тесты пропускаются.
+
+`cargo xtask vanilla` складывает всё в `vanilla/<version>/` (исключено из git): jar сервера и библиотеки, извлечённую папку `data/`, отчёты datagen и декомпилированные исходники в `src/`.
 
 > [!IMPORTANT]
 > Не добавляйте загруженные исходники и данные Mojang в Git.
@@ -540,8 +597,8 @@ cargo test --release --workspace
 Ещё две команды пересоздают таблицы, встроенные в `crates/chunker-data/data/<версия>/`:
 
 ```bash
-cargo xtask blocks     # blocks.txt из отчётов datagen
-cargo xtask extract    # остальные таблицы, через оракул
+cargo xtask blocks --version 26.4     # blocks.txt из отчётов datagen
+cargo xtask extract --version 26.4    # остальные таблицы, через оракул
 ```
 
 ### Тесты
@@ -555,6 +612,8 @@ cargo xtask extract    # остальные таблицы, через орак�
 | `oracle_terrain` | noise fill, правила поверхности и карверы в Верхнем мире, Незере и Энде |
 | `oracle_structures` | кольца крепостей Края, все стартовые точки структур с их частями |
 | `oracle_beardifier` | ядро beardifier, рельеф под структурами, которые его подстраивают |
+| `oracle_java` | порядок обхода `java.util.HashSet` |
+| `generator` | чанки в памяти: области, фильтр структур, `Detail::Surface` против полного рельефа (без Java) |
 | `oracle_features` | порядок фич, декорированные чанки в разных биомах, части структур, полное декорирование |
 
 Сущности сравниваются как полный NBT: обе стороны загружаются и снова сохраняются ванильными классами, поэтому значения по умолчанию не важны, важно только то, что задала генерация. Значения, которые ванилла берёт из незасеянного генератора сущности, в сравнение не входят.
@@ -670,7 +729,8 @@ Worldgen JSON (настройки шума, функции плотности, �
 
 - Измерения хранятся в `<мир>/dimensions/<namespace>/<path>/region`, включая Верхний мир.
 - Настройки генерации мира лежат в `<мир>/data/minecraft/world_gen_settings.dat`. В старых мирах они были в `level.dat`.
-- Статусы чанков: `empty`, `structure_starts`, `structure_references`, `biomes`, `terrain`, `features`, `initialize_light`, `light`, `spawn`, `full`. Шаг `terrain` заменил `noise`, `surface` и `carvers`.
+- Статусы чанков: `empty`, `structure_starts`, `structure_references`, `noise_biomes`, `biomes`, `terrain`, `features`, `initialize_light`, `light`, `spawn`, `full`. Шаг `terrain` заменил `noise`, `surface` и `carvers`. `noise_biomes` появился в 26.4.
+- С 26.4 чанк хранит статус в `status` (раньше `Status`), а биомы - для каждого блока (раньше для кубов 4x4x4).
 - Состояние блока по умолчанию записывается в палитру просто id блока, любое другое - как `{"id": ..., "properties": {...}}`. Палитра, где есть и то и другое, оборачивает строки в `{"": "minecraft:stone"}`.
 - Чанки размером от 256 секторов записываются в `c.<x>.<z>.mcc` рядом с region-файлом.
 
@@ -686,7 +746,7 @@ MIT или Apache-2.0, на ваш выбор. См. [LICENSE-MIT](../../LICENSE
 ├── crates/
 │   ├── chunker-anvil/           - файлы регионов и сжатие чанков
 │   ├── chunker-data/            - датапаки, реестры и поиск JAR-файла
-│   │   └── data/26.3/           - встроенные таблицы
+│   │   └── data/<version>/      - встроенные таблицы
 │   ├── chunker-nbt/             - чтение и запись NBT
 │   └── chunker-worldgen/
 │       ├── examples/            - pregenerate, terrain, read_region, bench_terrain
@@ -705,6 +765,7 @@ MIT или Apache-2.0, на ваш выбор. См. [LICENSE-MIT](../../LICENSE
 │       │   ├── world/           - World: открытие папки сервера или мира, датапаки, измерения, управление заданиями
 │       │   ├── block_set.rs     - теги блоков как множества состояний
 │       │   ├── codec.rs         - разбор чисел JSON
+│       │   ├── generator.rs     - Generator: чанки по версии и сиду
 │       │   ├── java.rs          - порядок обхода java.util.HashSet
 │       │   ├── lib.rs           - публичные модули и экспорты
 │       │   ├── preview.rs       - превью регионов и обзорные тайлы

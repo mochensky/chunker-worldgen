@@ -2,7 +2,7 @@
 
 A Rust library for Minecraft world generation. Generate individual chunks in memory or write an area of an existing world to Anvil region files. For a ready-to-use command-line tool and web interface, see [chunker](https://github.com/mochensky/chunker).
 
-Currently supports **Minecraft Java Edition 26.3** only. Support for other versions is planned.
+Supports **Minecraft Java Edition 26.3, 26.4 and 26.4.1**.
 
 ## Documentation
 
@@ -20,7 +20,7 @@ Add [chunker-worldgen](https://crates.io/crates/chunker-worldgen) to `Cargo.toml
 chunker-worldgen = "0.2.1"
 ```
 
-See [Pre-generating a world](README/en/README.md#pre-generating-a-world) for a complete example using `World` and `JobSpec`.
+See [Generating chunks in memory](README/en/README.md#generating-chunks-in-memory) for chunks from a version and a seed and [Pre-generating a world](README/en/README.md#pre-generating-a-world) for a complete example using `World` and `JobSpec`.
 
 ### Run the terrain example
 
@@ -37,6 +37,7 @@ The example generates 16 Overworld chunks in `target/terrain-example/r.-1.-2.mca
 ## Features
 
 - **[World generation](README/en/README.md#lower-level-api)** - biomes, terrain, caves, structures, ores, trees and structure mobs in all three vanilla dimensions.
+- **[Chunks in memory](README/en/README.md#generating-chunks-in-memory)** - finished chunks, terrain or only the surface from a version and a seed, with a choice of structures.
 - **Data packs** - load vanilla data from the server JAR and apply the world's enabled packs in order.
 - **[Pre-generation](README/en/README.md#pre-generation-with-24-threads)** - run parallel jobs with progress reporting, map previews and resumable checkpoints.
 - **World files** - read and write NBT and Anvil region files, including external chunks.

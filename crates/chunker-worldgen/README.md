@@ -2,7 +2,7 @@
 
 A Rust library for Minecraft Java Edition world generation. Generate individual chunks in memory or pre-generate an area of an existing world and save it as Anvil region files.
 
-Only **Minecraft Java Edition 26.3** is currently supported. Support for other versions is planned.
+Supports **Minecraft Java Edition 26.3, 26.4 and 26.4.1**.
 
 > [!NOTE]
 > This is an unofficial project. It is not affiliated with or endorsed by Mojang or Microsoft.
@@ -15,6 +15,7 @@ Only **Minecraft Java Edition 26.3** is currently supported. Support for other v
 ## Features
 
 - **World generation** - biomes, terrain, caves, structures, ores, trees and structure mobs in all three vanilla dimensions.
+- **Chunks in memory** - finished chunks, terrain or only the surface from a version and a seed, with a choice of structures.
 - **Data packs** - load vanilla data from the server JAR and apply the world's enabled packs in order.
 - **Pre-generation** - run parallel jobs with progress reporting, map previews and resumable checkpoints.
 - **World files** - read and write NBT and Anvil region files, including external chunks.
@@ -26,6 +27,28 @@ Only **Minecraft Java Edition 26.3** is currently supported. Support for other v
 [dependencies]
 chunker-worldgen = "0.2.1"
 ```
+
+### Chunks in memory
+
+This example also needs `chunker-data` in `[dependencies]`. The vanilla server JAR is downloaded from Mojang into `server-jars/` on the first run.
+
+```rust
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use chunker_data::McVersion;
+    use chunker_worldgen::{Detail, Generator, GeneratorOptions};
+
+    let generator = Generator::new(GeneratorOptions::new(McVersion::V26_4, 12345))?;
+    let overworld = generator.dimension("minecraft:overworld")?;
+
+    for chunk in overworld.generate(0..=3, 0..=3, Detail::Features) {
+        let block = chunk.blocks.describe(chunk.get_block(chunk.x * 16, 62, chunk.z * 16));
+        println!("{} {}: {block}", chunk.x, chunk.z);
+    }
+    Ok(())
+}
+```
+
+### An existing world
 
 > [!IMPORTANT]
 > Stop the server or close the single-player world and make a backup before writing to it.
@@ -43,6 +66,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         server_jar: None,
         cache_dir: PathBuf::from("cache"),
         allow_download: true,
+        ..Default::default()
     })?;
     let job = world.start(JobSpec {
         dimension: "minecraft:overworld".into(),
