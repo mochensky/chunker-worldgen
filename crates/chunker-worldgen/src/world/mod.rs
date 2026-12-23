@@ -3,6 +3,7 @@
 
 mod dimension;
 mod files;
+mod paper;
 
 pub use dimension::{Dimension, DimensionInfo};
 pub use files::WorldFiles;
@@ -19,7 +20,7 @@ use serde::Serialize;
 
 use crate::biome::BiomeRegistry;
 use crate::chunk::BlockEnv;
-use crate::generator::{Generator, StructureFilter};
+use crate::generator::{DimensionOverrides, Generator, StructureFilter};
 use crate::job::{self, Job, JobFile, JobSnapshot, JobSpec};
 use crate::preview::{self, PreviewStore, RenderContext};
 use crate::registry::WorldgenRegistries;
@@ -87,19 +88,27 @@ impl World {
             opts.allow_download,
         )?;
         let packs = files.data_packs(&jar)?;
-        let structures = if files.generate_structures {
-            opts.structures
-        } else {
-            StructureFilter::None
-        };
+        let mut overrides = files.overrides.clone();
+        if !files.generate_structures {
+            // The dimensions that don't say anything else.
+            for (id, _) in &files.dimensions {
+                if !overrides.iter().any(|(d, _)| d == id) {
+                    overrides.push((id.clone(), DimensionOverrides::default()));
+                }
+            }
+            for (_, o) in &mut overrides {
+                o.generate_structures.get_or_insert(false);
+            }
+        }
         let generator = Generator::with_dimensions(
             packs,
             files.version,
             files.seed,
             files.dimensions.clone(),
-            structures,
+            opts.structures,
             files.spawn,
-        )?;
+        )?
+        .with_overrides(overrides);
         let game_time = files.spawn.game_time;
         let world = Arc::new(World {
             files: Mutex::new(files),

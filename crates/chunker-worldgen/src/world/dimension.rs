@@ -140,13 +140,15 @@ impl Dimension {
         )?);
         let state = Arc::new(RandomState::for_dimension(
             reg.clone(),
-            generator.seed(),
+            generator.dimension_seed(id),
             &settings,
             min_y,
             height,
         ));
-        let terrain = TerrainGenerator::new(reg, biomes.clone(), settings, state, source, env.clone())
+        let mut terrain = TerrainGenerator::new(reg, biomes.clone(), settings, state, source, env.clone())
             .with_context(|| format!("setting up {id}"))?;
+        let overrides = generator.overrides(id);
+        terrain.material.flat_bedrock = overrides.is_some_and(|o| o.flat_bedrock);
         let feature_registry = Arc::new(
             FeatureRegistry::load(reg, biomes, &terrain.biome_source.possible_biomes())
                 .with_context(|| format!("features of {id}"))?,
@@ -163,6 +165,9 @@ impl Dimension {
             &dimension_type,
         )?;
         features.spawn = generator.spawn();
+        if let Some(o) = overrides {
+            features.set_feature_seeds(&o.feature_seeds);
+        }
         if let Some((_, templates)) = &structure_data {
             features.templates = templates.clone();
         }
@@ -170,6 +175,9 @@ impl Dimension {
             Some((registry, templates)) => {
                 let wanted = generator.wanted_sets(&registry)?;
                 let mut structures = StructureGenerator::new(registry, templates, &terrain);
+                if let Some(o) = overrides {
+                    structures.set_overrides(o);
+                }
                 if let Some(wanted) = wanted {
                     structures.possible_sets.retain(|set| wanted.contains(set));
                 }

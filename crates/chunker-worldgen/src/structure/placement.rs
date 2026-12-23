@@ -21,7 +21,16 @@ pub enum FrequencyReduction {
 }
 
 impl FrequencyReduction {
-    fn should_generate(self, seed: i64, salt: i32, x: i32, z: i32, probability: f32) -> bool {
+    /// `salt_override`: Spigot's `seed-mineshaft` and `seed-buriedtreasure`.
+    fn should_generate(
+        self,
+        seed: i64,
+        salt: i32,
+        x: i32,
+        z: i32,
+        probability: f32,
+        salt_override: Option<i32>,
+    ) -> bool {
         let mut random = legacy_worldgen_random();
         match self {
             // Vanilla passes (seed, salt, x, z) into setLargeFeatureWithSalt(seed, x, z, salt).
@@ -37,11 +46,14 @@ impl FrequencyReduction {
                 random.next_int_bounded((1.0f32 / probability) as i32) == 0
             }
             FrequencyReduction::LegacyType2 => {
-                random.set_large_feature_with_salt(seed, x, z, 10387320);
+                random.set_large_feature_with_salt(seed, x, z, salt_override.unwrap_or(10387320));
                 random.next_float() < probability
             }
             FrequencyReduction::LegacyType3 => {
-                random.set_large_feature_seed(seed, x, z);
+                match salt_override {
+                    Some(salt) => random.set_large_feature_with_salt(seed, x, z, salt),
+                    None => random.set_large_feature_seed(seed, x, z),
+                };
                 random.next_double() < probability as f64
             }
         }
@@ -198,14 +210,30 @@ impl Placement {
         x: i32,
         z: i32,
     ) -> bool {
+        self.is_placement_chunk_with(seed, rings, x, z, None)
+    }
+
+    pub(crate) fn is_placement_chunk_with(
+        &self,
+        seed: i64,
+        rings: Option<&FxHashSet<(i32, i32)>>,
+        x: i32,
+        z: i32,
+        frequency_salt: Option<i32>,
+    ) -> bool {
         let placed = match &self.kind {
             PlacementKind::RandomSpread { .. } => self.potential_chunk(seed, x, z) == Some((x, z)),
             PlacementKind::ConcentricRings { .. } => rings.is_some_and(|r| r.contains(&(x, z))),
         };
         placed
             && (self.frequency >= 1.0
-                || self
-                    .frequency_reduction
-                    .should_generate(seed, self.salt, x, z, self.frequency))
+                || self.frequency_reduction.should_generate(
+                    seed,
+                    self.salt,
+                    x,
+                    z,
+                    self.frequency,
+                    frequency_salt,
+                ))
     }
 }

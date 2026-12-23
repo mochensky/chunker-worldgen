@@ -31,11 +31,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::biome::BiomeId;
 use crate::chunk::HeightmapKind;
 use crate::density::SamplerContext;
+use crate::generator::DimensionOverrides;
 use crate::random::{LegacyRandom, RandomSource, WorldgenRandom};
 use crate::terrain::TerrainGenerator;
 use crate::terrain::column::NoiseColumn;
 use geom::BlockPos;
-use placement::PlacementKind;
+use placement::{Placement, PlacementKind};
 pub use registry::Structure;
 use registry::{StructureKind, StructureRegistry, TerrainAdjustment};
 use start::{PiecesBuilder, StructureStart};
@@ -53,6 +54,10 @@ pub struct StructureGenerator {
     rings: OnceLock<FxHashMap<usize, FxHashSet<(i32, i32)>>>,
     /// Ring positions in vanilla order (for locating), per set index.
     ring_lists: OnceLock<FxHashMap<usize, Vec<(i32, i32)>>>,
+    /// Placements with the salts of the server's settings, per set index.
+    salted: FxHashMap<usize, (Placement, Option<i32>)>,
+    /// Seeds of concentric ring positions other than the world's, per set index.
+    ring_seeds: FxHashMap<usize, i64>,
 }
 
 /// `Structure.GenerationContext` for one structure attempt in one chunk.
@@ -275,6 +280,30 @@ impl StructureGenerator {
             possible_sets,
             rings: OnceLock::new(),
             ring_lists: OnceLock::new(),
+            salted: FxHashMap::default(),
+            ring_seeds: FxHashMap::default(),
+        }
+    }
+
+    /// `ChunkGeneratorStructureState.injectSpigot`: the server's own salts and ring seeds.
+    pub(crate) fn set_overrides(&mut self, overrides: &DimensionOverrides) {
+        for (i, set) in self.registry.sets.iter().enumerate() {
+            match set.placement.kind {
+                PlacementKind::RandomSpread { .. } => {
+                    let salt = overrides.structure_salts.get(&set.id);
+                    let frequency_salt = overrides.frequency_salts.get(&set.id).copied();
+                    if salt.is_some() || frequency_salt.is_some() {
+                        let mut placement = set.placement.clone();
+                        placement.salt = salt.copied().unwrap_or(placement.salt);
+                        self.salted.insert(i, (placement, frequency_salt));
+                    }
+                }
+                PlacementKind::ConcentricRings { .. } => {
+                    if let Some(seed) = overrides.ring_seeds.get(&set.id) {
+                        self.ring_seeds.insert(i, *seed);
+                    }
+                }
+            }
         }
     }
 
@@ -295,7 +324,7 @@ impl StructureGenerator {
                         si,
                         generate_ring_positions(
                             terrain,
-                            self.seed,
+                            self.ring_seeds.get(&si).copied().unwrap_or(self.seed),
                             *distance,
                             *spread,
                             *count,
@@ -319,19 +348,40 @@ impl StructureGenerator {
 
     /// `StructurePlacement.isStructureChunk` including the exclusion zone.
     pub fn is_structure_chunk(&self, terrain: &TerrainGenerator, set_index: usize, x: i32, z: i32) -> bool {
+        match self.salted.get(&set_index) {
+            Some((placement, salt)) => self.is_placed(terrain, set_index, placement, *salt, x, z),
+            None => self.is_placed_by_vanilla(terrain, set_index, x, z),
+        }
+    }
+
+    fn is_placed_by_vanilla(&self, terrain: &TerrainGenerator, set_index: usize, x: i32, z: i32) -> bool {
         let placement = &self.registry.sets[set_index].placement;
+        self.is_placed(terrain, set_index, placement, None, x, z)
+    }
+
+    fn is_placed(
+        &self,
+        terrain: &TerrainGenerator,
+        set_index: usize,
+        placement: &Placement,
+        frequency_salt: Option<i32>,
+        x: i32,
+        z: i32,
+    ) -> bool {
         let rings = match placement.kind {
             PlacementKind::ConcentricRings { .. } => self.ring_sets(terrain).get(&set_index),
             _ => None,
         };
-        if !placement.is_placement_chunk(self.seed, rings, x, z) {
+        if !placement.is_placement_chunk_with(self.seed, rings, x, z, frequency_salt) {
             return false;
         }
         match placement.exclusion_zone {
             Some((other, range)) => {
                 for tx in x - range..=x + range {
                     for tz in z - range..=z + range {
-                        if self.is_structure_chunk(terrain, other, tx, tz) {
+                        // The zone points to the set of the registry, which Spigot leaves as it is: outposts
+                        // keep away from where vanilla would put the villages.
+                        if self.is_placed_by_vanilla(terrain, other, tx, tz) {
                             return false;
                         }
                     }

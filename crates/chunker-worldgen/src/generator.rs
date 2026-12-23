@@ -1,5 +1,6 @@
 //! Generating chunks without a world folder: a version, a seed and the data of the server jar.
 
+use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -78,6 +79,31 @@ impl GeneratorOptions {
     }
 }
 
+/// Settings of one dimension that differ from the world's. Vanilla has none; Paper servers keep them
+/// per world in `spigot.yml`, in Paper's own settings and in the dimension's folder. [`World`] reads
+/// them from there.
+///
+/// [`World`]: crate::World
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DimensionOverrides {
+    /// The world seed of this dimension.
+    pub seed: Option<i64>,
+    /// Whether the dimension has structures; [`StructureFilter`] applies on top.
+    pub generate_structures: Option<bool>,
+    /// The salt of structure sets placed on a grid, such as `minecraft:villages`.
+    pub structure_salts: BTreeMap<Identifier, i32>,
+    /// The salt of the random choice of chunks for `minecraft:mineshafts` and
+    /// `minecraft:buried_treasures`.
+    pub frequency_salts: BTreeMap<Identifier, i32>,
+    /// The seed of structure sets placed in rings: `minecraft:strongholds`.
+    pub ring_seeds: BTreeMap<Identifier, i64>,
+    /// The seed of features (`worldgen/feature`).
+    pub feature_seeds: BTreeMap<Identifier, i64>,
+    /// Bedrock without the rough edge.
+    pub flat_bedrock: bool,
+}
+
 type StructureData = (Arc<StructureRegistry>, Arc<TemplateManager>);
 
 /// Generates the chunks of a world that doesn't have to exist on disk.
@@ -100,6 +126,7 @@ pub struct Generator {
     pub biomes: Arc<BiomeRegistry>,
     pub env: Arc<BlockEnv>,
     seed: i64,
+    overrides: FxHashMap<Identifier, DimensionOverrides>,
     spawn: SpawnSettings,
     structures: StructureFilter,
     /// The `dimensions` of the world gen settings.
@@ -163,6 +190,7 @@ impl Generator {
             env: BlockEnv::load(&registries)?,
             registries,
             seed,
+            overrides: FxHashMap::default(),
             spawn,
             structures,
             configs: dimensions,
@@ -177,6 +205,25 @@ impl Generator {
 
     pub fn seed(&self) -> i64 {
         self.seed
+    }
+
+    /// Gives dimensions their own seeds and settings, like Paper servers do.
+    pub fn with_overrides(
+        mut self,
+        overrides: impl IntoIterator<Item = (Identifier, DimensionOverrides)>,
+    ) -> Self {
+        self.overrides = overrides.into_iter().collect();
+        self.dimensions = Mutex::default();
+        self
+    }
+
+    /// The seed a dimension is generated with.
+    pub fn dimension_seed(&self, id: &Identifier) -> i64 {
+        self.overrides(id).and_then(|o| o.seed).unwrap_or(self.seed)
+    }
+
+    pub(crate) fn overrides(&self, id: &Identifier) -> Option<&DimensionOverrides> {
+        self.overrides.get(id)
     }
 
     /// The dimensions and whether they can be generated.
@@ -200,8 +247,10 @@ impl Generator {
             .find(|(d, _)| *d == id)
             .map(|(_, json)| json)
             .with_context(|| format!("there is no dimension {id}"))?;
+        let has_structures = self.overrides(&id).and_then(|o| o.generate_structures);
         let structures = match self.structures {
             StructureFilter::None => None,
+            _ if has_structures == Some(false) => None,
             _ => Some(self.structure_data().context("loading structures")?),
         };
         let dimension = Arc::new(Dimension::build(self, structures, &id, json)?);

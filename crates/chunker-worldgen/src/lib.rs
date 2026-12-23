@@ -40,5 +40,5 @@ pub mod structure;
 pub mod terrain;
 pub mod world;
 
-pub use generator::{Detail, Generator, GeneratorOptions, StructureFilter};
+pub use generator::{Detail, DimensionOverrides, Generator, GeneratorOptions, StructureFilter};
 pub use world::{World, WorldOptions};

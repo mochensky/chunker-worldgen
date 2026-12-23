@@ -46,6 +46,8 @@ pub struct MaterialSystem {
     eroded_badlands: Option<BiomeId>,
     frozen_oceans: [Option<BiomeId>; 2],
     packed_ice: BlockState,
+    /// Paper's `generate-flat-bedrock`.
+    pub(crate) flat_bedrock: bool,
     snow_block: BlockState,
     water_block: chunker_data::blocks::BlockId,
     default_block_id: chunker_data::blocks::BlockId,
@@ -144,6 +146,7 @@ impl MaterialSystem {
                 biomes.get(&Identifier::vanilla("deep_frozen_ocean")),
             ],
             packed_ice: reg.vanilla_default("packed_ice"),
+            flat_bedrock: false,
             snow_block: reg.vanilla_default("snow_block"),
             water_block: reg.block_of(reg.vanilla_default("water")),
             dirt: reg.block_of(reg.vanilla_default("dirt")),
@@ -185,6 +188,7 @@ enum TCond {
         true_at: VerticalAnchor,
         false_at: VerticalAnchor,
         random: PositionalRandomFactory,
+        bedrock: Option<Bedrock>,
     },
     YAbove {
         anchor: VerticalAnchor,
@@ -207,6 +211,13 @@ enum TCond {
         secondary_range: i32,
         ceiling: bool,
     },
+}
+
+/// The bedrock rules, which Paper can make flat.
+#[derive(Clone, Copy)]
+enum Bedrock {
+    Floor,
+    Roof,
 }
 
 enum TRule {
@@ -338,6 +349,11 @@ impl Template {
                 true_at: *true_at_and_below,
                 false_at: *false_at_and_above,
                 random: state.random_factory(random_name),
+                bedrock: match random_name.as_str() {
+                    "minecraft:bedrock_floor" => Some(Bedrock::Floor),
+                    "minecraft:bedrock_roof" => Some(Bedrock::Roof),
+                    _ => None,
+                },
             },
             MaterialCondition::YAbove {
                 anchor,
@@ -740,9 +756,18 @@ impl<'a> RuleContext<'a> {
                 true_at,
                 false_at,
                 random,
+                bedrock,
             } => {
-                let true_at = true_at.resolve(&self.gen_ctx);
-                let false_at = false_at.resolve(&self.gen_ctx);
+                let mut true_at = true_at.resolve(&self.gen_ctx);
+                let mut false_at = false_at.resolve(&self.gen_ctx);
+                if let Some(bedrock) = bedrock.filter(|_| self.system.flat_bedrock) {
+                    // Paper's `OptionallyFlatBedrockCondition`.
+                    let level = match bedrock {
+                        Bedrock::Floor => true_at.min(false_at),
+                        Bedrock::Roof => true_at.max(false_at) - 1,
+                    };
+                    (true_at, false_at) = (level, level);
+                }
                 self.push_cond(
                     CondKind::VerticalGradient {
                         true_at,

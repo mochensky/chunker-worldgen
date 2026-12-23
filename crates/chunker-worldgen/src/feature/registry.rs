@@ -315,6 +315,8 @@ pub struct FeatureRegistry {
     /// `BiomeGenerationSettings.featureSet` per biome.
     biome_sets: Vec<FxHashSet<usize>>,
     pub steps: Vec<StepData>,
+    /// Address of a registered feature (`worldgen/feature`) by id.
+    feature_ids: FxHashMap<Identifier, usize>,
 }
 
 impl FeatureRegistry {
@@ -344,11 +346,24 @@ impl FeatureRegistry {
         let sources: Vec<&Vec<Vec<Arc<PlacedFeature>>>> =
             possible.iter().map(|b| &biome_steps[b.0 as usize]).collect();
         let steps = sort_features(&sources)?;
+        let feature_ids = parser
+            .features
+            .borrow()
+            .iter()
+            .map(|(id, f)| (id.clone(), Arc::as_ptr(f) as usize))
+            .collect();
         Ok(Self {
+            feature_ids,
             biome_steps,
             biome_sets,
             steps,
         })
+    }
+
+    /// The address of the feature `id`, as an identity key. The placed features keep it alive; one that
+    /// no biome uses is never looked up.
+    pub(super) fn feature_address(&self, id: &Identifier) -> Option<usize> {
+        self.feature_ids.get(id).copied()
     }
 
     /// `BiomeGenerationSettings.hasFeature`.

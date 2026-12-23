@@ -3,7 +3,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::paper;
 use crate::entity::{Difficulty, SpawnSettings};
+use crate::generator::DimensionOverrides;
 use anyhow::{Context, Result, bail};
 use chunker_data::vanilla::ServerJar;
 use chunker_data::{DataPacks, Identifier, McVersion, PackSource};
@@ -18,6 +20,8 @@ pub struct WorldFiles {
     pub data_version: i32,
     pub version: McVersion,
     pub seed: i64,
+    /// Dimensions with their own seed or settings (Paper and servers based on it).
+    pub overrides: Vec<(Identifier, DimensionOverrides)>,
     pub generate_structures: bool,
     pub enabled_packs: Vec<String>,
     /// Raw `dimensions` map from the world gen settings (NBT converted to JSON).
@@ -29,6 +33,43 @@ pub struct WorldFiles {
     lock: Option<fs::File>,
 }
 
+/// World gen settings and clocks relative to the world folder, or in Paper's layout to a dimension's.
+pub(super) const WORLD_GEN_SETTINGS: &str = "data/minecraft/world_gen_settings.dat";
+const WORLD_CLOCKS: &str = "data/minecraft/world_clocks.dat";
+
+/// Folder of a dimension's files.
+pub(super) fn dimension_dir(world: &Path, dimension: &Identifier) -> PathBuf {
+    world
+        .join("dimensions")
+        .join(dimension.namespace())
+        .join(dimension.path())
+}
+
+pub(super) fn read_world_gen_settings(path: &Path) -> Result<Compound> {
+    chunker_nbt::read_compressed(fs::File::open(path)?)
+        .with_context(|| format!("reading {}", path.display()))?
+        .get_compound("data")
+        .cloned()
+        .with_context(|| format!("{} has no data", path.display()))
+}
+
+pub(super) fn seed_of(settings: &Compound) -> Result<i64> {
+    settings
+        .get_i64("seed")
+        .context("world gen settings without seed")
+}
+
+pub(super) fn dimensions_of(settings: &Compound) -> Vec<(Identifier, Value)> {
+    settings
+        .get_compound("dimensions")
+        .map(|d| {
+            d.iter()
+                .filter_map(|(k, v)| Some((Identifier::parse(k)?, nbt_to_json(v))))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// `level.dat` difficulty and game time, and the overworld clock (`data/minecraft/world_clocks.dat`).
 fn spawn_settings(dir: &Path, data: &Compound) -> SpawnSettings {
     let difficulty = data
@@ -37,7 +78,9 @@ fn spawn_settings(dir: &Path, data: &Compound) -> SpawnSettings {
         .and_then(Difficulty::by_name)
         .or_else(|| data.get_i32("Difficulty").and_then(Difficulty::by_id))
         .unwrap_or(Difficulty::Normal);
-    let clocks = fs::File::open(dir.join("data/minecraft/world_clocks.dat"))
+    // Paper also leaves a file at vanilla's place, but only the dimension's one goes on.
+    let clocks = fs::File::open(dimension_dir(dir, &Identifier::vanilla("overworld")).join(WORLD_CLOCKS))
+        .or_else(|_| fs::File::open(dir.join(WORLD_CLOCKS)))
         .ok()
         .and_then(|f| chunker_nbt::read_compressed(f).ok());
     let clock_time = clocks
@@ -169,30 +212,23 @@ impl WorldFiles {
             .unwrap_or_else(|| vec!["vanilla".to_owned()]);
 
         // 26.x keeps world gen settings in data/minecraft/world_gen_settings.dat; older worlds in level.dat.
-        let wgs_path = dir.join("data/minecraft/world_gen_settings.dat");
-        let wgs: Compound = if wgs_path.is_file() {
-            let c = chunker_nbt::read_compressed(fs::File::open(&wgs_path)?)
-                .context("reading world_gen_settings.dat")?;
-            c.get_compound("data")
-                .cloned()
-                .context("world_gen_settings.dat has no data")?
+        let wgs_path = dir.join(WORLD_GEN_SETTINGS);
+        let (wgs, dimensions, overrides) = if wgs_path.is_file() {
+            let wgs = read_world_gen_settings(&wgs_path)?;
+            let dimensions = dimensions_of(&wgs);
+            (wgs, dimensions, Vec::new())
+        } else if let Some(paper) = paper::read(&dir, server_dir.as_deref())? {
+            (paper.overworld, paper.dimensions, paper.overrides)
         } else if let Some(c) = data.get_compound("WorldGenSettings") {
-            c.clone()
+            (c.clone(), dimensions_of(c), Vec::new())
         } else {
             bail!("world has no world gen settings");
         };
-        let seed = wgs.get_i64("seed").context("world gen settings without seed")?;
+        let seed = seed_of(&wgs)?;
         let generate_structures = wgs
             .get_bool("generate_structures")
             .or(wgs.get_bool("generate_features"))
             .unwrap_or(true);
-        let dimensions = match wgs.get_compound("dimensions") {
-            Some(d) => d
-                .iter()
-                .filter_map(|(k, v)| Some((Identifier::parse(k)?, nbt_to_json(v))))
-                .collect(),
-            None => Vec::new(),
-        };
         let spawn = spawn_settings(&dir, data);
         let region_compression = props
             .iter()
@@ -205,6 +241,7 @@ impl WorldFiles {
             data_version,
             version,
             seed,
+            overrides,
             generate_structures,
             enabled_packs,
             dimensions,
@@ -272,11 +309,7 @@ impl WorldFiles {
 
     /// `DimensionType.getStorageFolder`: `dimensions/<ns>/<path>/region`.
     pub fn region_dir(&self, dimension: &Identifier) -> PathBuf {
-        self.dir
-            .join("dimensions")
-            .join(dimension.namespace())
-            .join(dimension.path())
-            .join("region")
+        dimension_dir(&self.dir, dimension).join("region")
     }
 
     /// Builds the data pack stack in the order configured in `level.dat`.
@@ -296,7 +329,8 @@ impl WorldFiles {
                 }
             } else if let Some(pack) = jar.builtin_pack(name)? {
                 packs.push(pack);
-            } else {
+            } else if name != "paper" {
+                // Paper's own pack only adds a chat type.
                 tracing::warn!("enabled data pack {name} is not supported, skipping");
             }
         }
@@ -310,5 +344,89 @@ impl WorldFiles {
 impl Drop for WorldFiles {
     fn drop(&mut self) {
         self.unlock();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chunker_nbt::write_compressed;
+
+    use super::*;
+
+    fn compound(entries: Vec<(&str, Tag)>) -> Compound {
+        let mut c = Compound::new();
+        for (k, v) in entries {
+            c.insert(k, v);
+        }
+        c
+    }
+
+    fn save(path: PathBuf, root: Compound) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        write_compressed(&root, fs::File::create(path).unwrap()).unwrap();
+    }
+
+    fn settings(seed: i64) -> Compound {
+        let dimension =
+            |settings: &str| Tag::Compound(compound(vec![("type", Tag::String(settings.into()))]));
+        let dimensions = compound(vec![
+            ("minecraft:overworld", dimension("minecraft:overworld")),
+            ("minecraft:the_nether", dimension("minecraft:the_nether")),
+        ]);
+        let data = compound(vec![
+            ("seed", Tag::Long(seed)),
+            ("generate_structures", Tag::Byte(1)),
+            ("dimensions", Tag::Compound(dimensions)),
+        ]);
+        compound(vec![("data", Tag::Compound(data))])
+    }
+
+    fn clocks(ticks: i64) -> Compound {
+        let clock = compound(vec![("total_ticks", Tag::Long(ticks))]);
+        let data = compound(vec![("minecraft:overworld", Tag::Compound(clock))]);
+        compound(vec![("data", Tag::Compound(data))])
+    }
+
+    fn world(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("chunker-files-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let data = compound(vec![("DataVersion", Tag::Int(5023))]);
+        save(
+            dir.join("level.dat"),
+            compound(vec![("Data", Tag::Compound(data))]),
+        );
+        save(dir.join(WORLD_CLOCKS), clocks(0));
+        dir
+    }
+
+    #[test]
+    fn vanilla_layout() {
+        let dir = world("vanilla");
+        save(dir.join(WORLD_GEN_SETTINGS), settings(7));
+        let files = WorldFiles::open(&dir).unwrap();
+        assert_eq!((files.seed, files.dimensions.len()), (7, 2));
+        assert!(files.overrides.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn paper_layout_with_a_seed_per_dimension() {
+        let dir = world("paper");
+        assert!(WorldFiles::open(&dir).is_err());
+        let nether = Identifier::vanilla("the_nether");
+        let overworld = dimension_dir(&dir, &Identifier::vanilla("overworld"));
+        save(overworld.join(WORLD_GEN_SETTINGS), settings(7));
+        save(overworld.join(WORLD_CLOCKS), clocks(42));
+        save(dimension_dir(&dir, &nether).join(WORLD_GEN_SETTINGS), settings(7));
+        let files = WorldFiles::open(&dir).unwrap();
+        assert_eq!((files.seed, files.dimensions.len()), (7, 2));
+        assert_eq!(files.overrides[0].1.seed, None);
+        assert_eq!(files.spawn.clock_time, 42);
+
+        save(dimension_dir(&dir, &nether).join(WORLD_GEN_SETTINGS), settings(8));
+        let files = WorldFiles::open(&dir).unwrap();
+        assert_eq!(files.overrides[0].0, nether);
+        assert_eq!(files.overrides[0].1.seed, Some(8));
+        fs::remove_dir_all(dir).unwrap();
     }
 }
