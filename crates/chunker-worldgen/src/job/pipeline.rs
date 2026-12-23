@@ -295,28 +295,32 @@ impl Job {
             let rp = RegionPos::of_chunk(p.0, p.1);
             by_region.entry((rp.x, rp.z)).or_default().push((p, raw));
         }
-        let mut touched = Vec::new();
-        for ((rx, rz), chunks) in by_region {
-            let rp = RegionPos { x: rx, z: rz };
-            previews.begin_region(rp);
-            let mut region = Region::load(&dim.region_dir, rp)?;
-            let mut written = 0;
-            let presence = store.presence.get(&(rx, rz)).cloned().flatten();
-            for (p, raw) in chunks {
-                let index = local_index(p.0, p.1);
-                // Existing chunks stay unless the job regenerates them.
-                let pre_existing = presence.as_ref().is_some_and(|b| b[index]);
-                if !pre_existing || (!self.spec.skip_existing && self.spec.contains_chunk(p.0, p.1)) {
-                    region.set(index, raw);
-                    written += 1;
+        let presence = &store.presence;
+        // One region file per task: loading and saving them takes long enough to matter.
+        let touched: Vec<RegionPos> = by_region
+            .into_par_iter()
+            .map(|((rx, rz), chunks)| {
+                let rp = RegionPos { x: rx, z: rz };
+                previews.begin_region(rp);
+                let mut region = Region::load(&dim.region_dir, rp)?;
+                let mut written = 0;
+                let presence = presence.get(&(rx, rz)).and_then(|p| p.as_deref());
+                for (p, raw) in chunks {
+                    let index = local_index(p.0, p.1);
+                    // Existing chunks stay unless the job regenerates them.
+                    let pre_existing = presence.is_some_and(|b| b[index]);
+                    if !pre_existing || (!self.spec.skip_existing && self.spec.contains_chunk(p.0, p.1)) {
+                        region.set(index, raw);
+                        written += 1;
+                    }
                 }
-            }
-            if written > 0 {
-                region.save(&dim.region_dir)?;
-            }
-            previews.finish_region(rp);
-            touched.push(rp);
-        }
+                if written > 0 {
+                    region.save(&dim.region_dir)?;
+                }
+                previews.finish_region(rp);
+                Ok(rp)
+            })
+            .collect::<anyhow::Result<_>>()?;
         for rp in touched {
             self.mark_complete(dim, store, rp);
         }

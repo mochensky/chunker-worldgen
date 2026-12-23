@@ -91,6 +91,10 @@ pub struct NoiseBasedAquifer {
     random: PositionalRandomFactory,
     cache: Vec<Option<FluidStatus>>,
     location_cache: Vec<i64>,
+    /// Column and grid Y of `near`.
+    near_key: (i32, i32, i32),
+    /// Cache index, squared horizontal distance and Y of the 12 locations around.
+    near: [(usize, i32, i32); 12],
     picker: FluidPicker,
     should_schedule_fluid_update: bool,
     skip_sampling_above_y: i32,
@@ -213,6 +217,8 @@ impl NoiseBasedAquifer {
             random,
             cache: vec![None; total],
             location_cache: vec![i64::MAX; total],
+            near_key: (i32::MAX, i32::MAX, i32::MAX),
+            near: [(0, 0, 0); 12],
             picker,
             should_schedule_fluid_update: false,
             skip_sampling_above_y: 0,
@@ -299,6 +305,33 @@ impl NoiseBasedAquifer {
         self.reg.block_of(s) == self.reg.block_of(self.blocks.lava_default)
     }
 
+    /// The fluid locations that `computeSubstance` compares for the blocks of one column in one
+    /// grid cell, in its order.
+    fn find_near(&mut self, x: i32, ya: i32, z: i32) {
+        self.near_key = (x, ya, z);
+        let (xa, za) = (grid_x(x - 5), grid_x(z - 5));
+        let mut at = 0;
+        for gx in xa..=xa + 1 {
+            for gy in ya - 1..=ya + 1 {
+                for gz in za..=za + 1 {
+                    let index = self.index(gx, gy, gz);
+                    let mut location = self.location_cache[index];
+                    if location == i64::MAX {
+                        let mut r = self.random.at(gx, gy, gz);
+                        let lx = from_grid_x(gx, r.next_int_bounded(10));
+                        let ly = from_grid_y(gy, r.next_int_bounded(9));
+                        let lz = from_grid_x(gz, r.next_int_bounded(10));
+                        location = pack(lx, ly, lz);
+                        self.location_cache[index] = location;
+                    }
+                    let (dx, dz) = (unpack_x(location) - x, unpack_z(location) - z);
+                    self.near[at] = (index, dx * dx + dz * dz, unpack_y(location));
+                    at += 1;
+                }
+            }
+        }
+    }
+
     pub fn compute_substance(
         &mut self,
         ctx: &mut SamplerContext,
@@ -321,60 +354,39 @@ impl NoiseBasedAquifer {
             self.should_schedule_fluid_update = false;
             return Some(self.blocks.lava_default);
         }
-        let xa = grid_x(x - 5);
         let ya = grid_y(y + 1);
-        let za = grid_x(z - 5);
         let (mut d1, mut d2, mut d3, mut d4) = (i32::MAX, i32::MAX, i32::MAX, i32::MAX);
         let (mut c1, mut c2, mut c3, mut c4) = (0usize, 0usize, 0usize, 0usize);
-        for x1 in 0..=1 {
-            for y1 in -1..=1 {
-                for z1 in 0..=1 {
-                    let gx = xa + x1;
-                    let gy = ya + y1;
-                    let gz = za + z1;
-                    let index = self.index(gx, gy, gz);
-                    let existing = self.location_cache[index];
-                    let location = if existing != i64::MAX {
-                        existing
-                    } else {
-                        let mut r = self.random.at(gx, gy, gz);
-                        let lx = from_grid_x(gx, r.next_int_bounded(10));
-                        let ly = from_grid_y(gy, r.next_int_bounded(9));
-                        let lz = from_grid_x(gz, r.next_int_bounded(10));
-                        let l = pack(lx, ly, lz);
-                        self.location_cache[index] = l;
-                        l
-                    };
-                    let dx = unpack_x(location) - x;
-                    let dy = unpack_y(location) - y;
-                    let dz = unpack_z(location) - z;
-                    let nd = dx * dx + dy * dy + dz * dz;
-                    if d1 >= nd {
-                        c4 = c3;
-                        c3 = c2;
-                        c2 = c1;
-                        c1 = index;
-                        d4 = d3;
-                        d3 = d2;
-                        d2 = d1;
-                        d1 = nd;
-                    } else if d2 >= nd {
-                        c4 = c3;
-                        c3 = c2;
-                        c2 = index;
-                        d4 = d3;
-                        d3 = d2;
-                        d2 = nd;
-                    } else if d3 >= nd {
-                        c4 = c3;
-                        c3 = index;
-                        d4 = d3;
-                        d3 = nd;
-                    } else if d4 >= nd {
-                        c4 = index;
-                        d4 = nd;
-                    }
-                }
+        if self.near_key != (x, ya, z) {
+            self.find_near(x, ya, z);
+        }
+        for &(index, horizontal, location_y) in &self.near {
+            let dy = location_y - y;
+            let nd = horizontal + dy * dy;
+            if d1 >= nd {
+                c4 = c3;
+                c3 = c2;
+                c2 = c1;
+                c1 = index;
+                d4 = d3;
+                d3 = d2;
+                d2 = d1;
+                d1 = nd;
+            } else if d2 >= nd {
+                c4 = c3;
+                c3 = c2;
+                c2 = index;
+                d4 = d3;
+                d3 = d2;
+                d2 = nd;
+            } else if d3 >= nd {
+                c4 = c3;
+                c3 = index;
+                d4 = d3;
+                d3 = nd;
+            } else if d4 >= nd {
+                c4 = index;
+                d4 = nd;
             }
         }
         let flowing = similarity(100, 144);

@@ -871,8 +871,9 @@ impl Sampler {
                     return choose_lazily(
                         ctx,
                         input,
-                        &|v| !(v >= *min && v < *max) as usize,
-                        &|i| if i == 0 { in_range } else { out_of_range },
+                        2,
+                        |v| !(v >= *min && v < *max) as usize,
+                        |i| if i == 0 { in_range } else { out_of_range },
                         out,
                         vol,
                     );
@@ -911,8 +912,9 @@ impl Sampler {
                     return choose_lazily(
                         ctx,
                         input,
-                        &|v| select_index(thresholds, samplers.len(), v),
-                        &|i| &samplers[i],
+                        samplers.len(),
+                        |v| select_index(thresholds, samplers.len(), v),
+                        |i| &samplers[i],
                         out,
                         vol,
                     );
@@ -943,8 +945,9 @@ impl Sampler {
                     return choose_lazily(
                         ctx,
                         input,
-                        &|v| !(v < *threshold) as usize,
-                        &|i| if i == 0 { if_below } else { if_above },
+                        2,
+                        |v| !(v < *threshold) as usize,
+                        |i| if i == 0 { if_below } else { if_above },
                         out,
                         vol,
                     );
@@ -1272,8 +1275,9 @@ fn for_each_index_v2(vol: &DensityVolume, mut f: impl FnMut(usize)) {
 fn choose_lazily<'a>(
     ctx: &mut SamplerContext,
     input: &Sampler,
-    select: &dyn Fn(f32) -> usize,
-    branch: &dyn Fn(usize) -> &'a SamplerRef,
+    branches: usize,
+    select: impl Fn(f32) -> usize,
+    branch: impl Fn(usize) -> &'a SamplerRef,
     out: &mut [f32],
     vol: &DensityVolume,
 ) {
@@ -1281,6 +1285,19 @@ fn choose_lazily<'a>(
     input.sample_volume(ctx, &mut ib, vol);
     let first = select(ib[0]);
     branch(first).sample_volume(ctx, out, vol);
+    if branches == 2 {
+        // Only one other branch: no order of first use to keep.
+        if ib.iter().any(|&v| select(v) != first) {
+            let mut buf = ctx.acquire(vol.size());
+            branch(1 - first).sample_volume(ctx, &mut buf, vol);
+            for ((o, &other), &v) in out.iter_mut().zip(&buf).zip(&ib) {
+                *o = if select(v) == first { *o } else { other };
+            }
+            ctx.release(buf);
+        }
+        ctx.release(ib);
+        return;
+    }
     let mut others: Vec<(usize, Vec<f32>)> = Vec::new();
     for_each_index_v2(vol, |i| {
         let chosen = select(ib[i]);

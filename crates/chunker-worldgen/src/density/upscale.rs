@@ -384,6 +384,15 @@ impl Upscale {
             y.positions(vol.size_y),
             z.positions(vol.size_z),
         );
+        // The runs of `py` in one cell, `(cell, first, last)`, and the offsets inside the cells.
+        let mut runs_y: Vec<(i32, usize, usize)> = Vec::with_capacity(y.cell_count as usize);
+        for (i, p) in py.iter().enumerate() {
+            match runs_y.last_mut() {
+                Some((cell, _, last)) if *cell == p.cell => *last = i + 1,
+                _ => runs_y.push((p.cell, i, i + 1)),
+            }
+        }
+        let in_cell_y: Vec<f32> = py.iter().map(|p| p.in_cell as f32).collect();
         let ny = cv.size_y as usize;
         let mut plane = ctx.acquire(cv.size_z as usize * ny);
         let mut column = ctx.acquire(ny);
@@ -420,10 +429,13 @@ impl Upscale {
                         }
                     }
                     UpscaleMode::InterpolateLinear => {
-                        for (o, p) in out.iter_mut().zip(&py) {
-                            let v0 = column[p.cell as usize];
-                            let v1 = column[y.sample(p.cell, 1)];
-                            *o = v0 + (v1 - v0) * inv_y * p.in_cell as f32;
+                        // Cell by cell: the slope is the same inside one.
+                        for (cell, first, last) in &runs_y {
+                            let v0 = column[*cell as usize];
+                            let slope = (column[y.sample(*cell, 1)] - v0) * inv_y;
+                            for (o, p) in out[*first..*last].iter_mut().zip(&in_cell_y[*first..*last]) {
+                                *o = v0 + slope * p;
+                            }
                         }
                     }
                     _ => {
