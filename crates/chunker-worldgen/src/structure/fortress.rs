@@ -75,10 +75,12 @@ impl super::start::Piece for NfPiece {
     fn save_extra(&self, tag: &mut Compound) {
         match self.kind {
             NfKind::BridgeEndFiller { seed } => tag.insert("Seed", seed),
-            NfKind::SmallCorridorLeftTurn { chest } | NfKind::SmallCorridorRightTurn { chest } => {
-                tag.insert("Chest", chest)
+            NfKind::SmallCorridorLeftTurn { .. } | NfKind::SmallCorridorRightTurn { .. } => {
+                tag.insert("Chest", self.flag.load(std::sync::atomic::Ordering::Relaxed))
             }
-            NfKind::MonsterThrone { spawner } => tag.insert("Mob", spawner),
+            NfKind::MonsterThrone { .. } => {
+                tag.insert("Mob", self.flag.load(std::sync::atomic::Ordering::Relaxed))
+            }
             _ => {}
         }
     }

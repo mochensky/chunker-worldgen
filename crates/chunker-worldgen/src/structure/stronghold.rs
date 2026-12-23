@@ -145,9 +145,13 @@ impl super::start::Piece for ShPiece {
                 tag.insert("rightLow", right_low);
                 tag.insert("rightHigh", right_high);
             }
-            ShKind::ChestCorridor { chest } => tag.insert("Chest", chest),
+            ShKind::ChestCorridor { .. } => {
+                tag.insert("Chest", self.flag.load(std::sync::atomic::Ordering::Relaxed))
+            }
             ShKind::Library { tall } => tag.insert("Tall", tall),
-            ShKind::PortalRoom { spawner } => tag.insert("Mob", spawner),
+            ShKind::PortalRoom { .. } => {
+                tag.insert("Mob", self.flag.load(std::sync::atomic::Ordering::Relaxed))
+            }
             ShKind::FillerCorridor { steps } => tag.insert("Steps", steps),
             ShKind::PrisonHall | ShKind::LeftTurn | ShKind::RightTurn | ShKind::StraightStairsDown => {}
         }

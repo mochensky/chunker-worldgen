@@ -16,7 +16,7 @@ use crate::biome::BiomeResolver;
 use crate::chunk::{ChunkStatus, ProtoChunk};
 use crate::feature::{Region as FeatureRegion, decorate};
 use crate::structure::build::{decorate_step, writable_area};
-use crate::structure::cache::StartCache;
+use crate::structure::cache::{StartCache, starts_nbt};
 use crate::terrain::profile;
 use chunker_anvil::{Compression, RawChunk, Region, RegionPos, local_index, now_timestamp};
 use parking_lot::Mutex;
@@ -101,7 +101,7 @@ impl Job {
         }
         // Anything left (stand-ins, chunks next to interrupted work) is final now.
         let left: Vec<Pos> = store.slots.keys().copied().collect();
-        self.write_final(dim, previews, &mut store, left, data_version, game_time)?;
+        self.write_final(dim, previews, starts, &mut store, left, data_version, game_time)?;
         Ok(true)
     }
 
@@ -244,7 +244,7 @@ impl Job {
             }
         }
         let finals: Vec<Pos> = cands.into_iter().filter(|&p| self.is_final(store, p)).collect();
-        self.write_final(dim, previews, store, finals, data_version, game_time)?;
+        self.write_final(dim, previews, starts, store, finals, data_version, game_time)?;
         Ok(true)
     }
 
@@ -253,6 +253,7 @@ impl Job {
         &self,
         dim: &Dimension,
         previews: &PreviewStore,
+        starts: &StartCache,
         store: &mut Store,
         finals: Vec<Pos>,
         data_version: i32,
@@ -269,6 +270,7 @@ impl Job {
             .map(|(p, s)| {
                 let t = profile::Timer::start();
                 let mut chunk = s.chunk.lock();
+                refresh_starts(dim, starts, &mut chunk);
                 let pixels = render_chunk(&mut chunk, dim.has_ceiling);
                 previews.put_chunk(p.0, p.1, &pixels);
                 let nbt = crate::chunk::serialize::write_chunk(&chunk, &biome_names, data_version, game_time);
@@ -341,6 +343,19 @@ impl Job {
             self.save_file();
         }
     }
+}
+
+/// Writes the starts of a decorated chunk again: placing a piece can move it (witch huts and ocean
+/// ruins go to the ground), and the server spawns the mobs of a structure inside the saved boxes.
+pub(crate) fn refresh_starts(dim: &Dimension, starts: &StartCache, chunk: &mut ProtoChunk) {
+    let (Some(structures), Some(tag)) = (&dim.structures, &mut chunk.structures_nbt) else {
+        return;
+    };
+    if tag.get_compound("starts").is_none_or(|s| s.is_empty()) {
+        return;
+    }
+    let own = starts.starts(structures, &dim.terrain, chunk.x, chunk.z);
+    tag.insert("starts", starts_nbt(structures, &own));
 }
 
 /// The `features` step of the center of `chunks` (its 3x3 neighbourhood, z-major from -1,-1),

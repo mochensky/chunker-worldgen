@@ -118,12 +118,17 @@ pub trait Piece: Send + Sync + 'static {
         *self.bbox()
     }
 
+    /// The bounding box to store in the chunk: where the piece ended up.
+    fn saved_bbox(&self) -> BoundingBox {
+        self.current_bbox()
+    }
+
     /// `createTag`.
     fn to_nbt(&self) -> Compound {
         let b = self.base();
         let mut tag = Compound::new();
         tag.insert("id", self.type_id());
-        tag.insert("BB", b.bbox.to_array());
+        tag.insert("BB", self.saved_bbox().to_array());
         tag.insert("O", b.orientation.map_or(-1, Direction::data_2d));
         tag.insert("GD", b.gen_depth);
         self.save_extra(&mut tag);

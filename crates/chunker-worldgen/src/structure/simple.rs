@@ -99,6 +99,22 @@ pub enum ScatteredKind {
     },
 }
 
+impl ScatteredKind {
+    /// What is already placed, in the order of [`super::scattered::ScatteredLive::flags`].
+    pub(super) fn flags(&self) -> [bool; 4] {
+        match *self {
+            ScatteredKind::SwampHut { witch, cat } => [witch, cat, false, false],
+            ScatteredKind::DesertPyramid { chests } => chests,
+            ScatteredKind::JungleTemple {
+                main_chest,
+                hidden_chest,
+                trap1,
+                trap2,
+            } => [main_chest, trap1, trap2, hidden_chest],
+        }
+    }
+}
+
 /// `ScatteredFeaturePiece` and its subclasses.
 pub struct ScatteredPiece {
     pub base: PieceBase,
@@ -160,23 +176,22 @@ impl super::start::Piece for ScatteredPiece {
         tag.insert("Width", self.width);
         tag.insert("Height", self.height);
         tag.insert("Depth", self.depth);
-        tag.insert("HPos", self.height_position);
+        let live = *self.live.lock();
+        tag.insert("HPos", live.map_or(self.height_position, |l| l.height_position));
+        let flags = live.map_or(self.kind.flags(), |l| l.flags);
         match self.kind {
-            ScatteredKind::SwampHut { witch, cat } => {
+            ScatteredKind::SwampHut { .. } => {
+                let [witch, cat, ..] = flags;
                 tag.insert("Witch", witch);
                 tag.insert("Cat", cat);
             }
-            ScatteredKind::DesertPyramid { chests } => {
-                for (i, c) in chests.iter().enumerate() {
+            ScatteredKind::DesertPyramid { .. } => {
+                for (i, c) in flags.iter().enumerate() {
                     tag.insert(format!("hasPlacedChest{i}"), *c);
                 }
             }
-            ScatteredKind::JungleTemple {
-                main_chest,
-                hidden_chest,
-                trap1,
-                trap2,
-            } => {
+            ScatteredKind::JungleTemple { .. } => {
+                let [main_chest, trap1, trap2, hidden_chest] = flags;
                 tag.insert("placedMainChest", main_chest);
                 tag.insert("placedHiddenChest", hidden_chest);
                 tag.insert("placedTrap1", trap1);

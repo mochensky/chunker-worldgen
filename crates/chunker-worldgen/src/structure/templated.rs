@@ -54,7 +54,8 @@ pub struct TemplatedPiece {
     pub pivot: BlockPos,
     pub kind: TemplatedKind,
     /// Template position and shipwreck `heightAdjusted` as changed by `postProcess` (vanilla mutates
-    /// the shared piece, so later chunks see the first chunk's adjustment).
+    /// the shared piece, so later chunks see the first chunk's adjustment). Igloos only keep the
+    /// position the box was moved to: vanilla puts their template position back.
     pub live: parking_lot::Mutex<Option<(BlockPos, bool)>>,
 }
 
@@ -97,10 +98,22 @@ impl super::start::Piece for TemplatedPiece {
             TemplatedKind::NetherFossil => "minecraft:nefos",
         }
     }
+    fn saved_bbox(&self) -> BoundingBox {
+        let mut bbox = self.base.bbox;
+        if let Some((pos, _)) = *self.live.lock() {
+            bbox.move_by(0, pos.y - self.template_pos.y, 0);
+        }
+        bbox
+    }
     fn save_extra(&self, tag: &mut Compound) {
-        tag.insert("TPX", self.template_pos.x);
-        tag.insert("TPY", self.template_pos.y);
-        tag.insert("TPZ", self.template_pos.z);
+        let live = *self.live.lock();
+        let pos = match (&self.kind, live) {
+            (TemplatedKind::Igloo, _) | (_, None) => self.template_pos,
+            (_, Some((pos, _))) => pos,
+        };
+        tag.insert("TPX", pos.x);
+        tag.insert("TPY", pos.y);
+        tag.insert("TPZ", pos.z);
         tag.insert("Template", self.template.as_str());
         match &self.kind {
             TemplatedKind::Shipwreck {
@@ -109,7 +122,10 @@ impl super::start::Piece for TemplatedPiece {
             } => {
                 tag.insert("isBeached", *beached);
                 tag.insert("Rot", self.rotation.name());
-                tag.insert("height_adjusted", *height_adjusted);
+                tag.insert(
+                    "height_adjusted",
+                    live.map_or(*height_adjusted, |(_, adjusted)| adjusted),
+                );
             }
             TemplatedKind::Igloo | TemplatedKind::NetherFossil => tag.insert("Rot", self.rotation.name()),
             TemplatedKind::OceanRuin {
@@ -796,7 +812,10 @@ impl TemplatedPiece {
     fn post_process_impl(&self, ctx: &mut PieceCtx, random: &mut dyn RandomSource) {
         let template = ctx.structures.templates.get(&self.template);
         let mut settings = self.settings(ctx);
-        let live = *self.live.lock();
+        let live = self
+            .live
+            .lock()
+            .filter(|_| !matches!(self.kind, TemplatedKind::Igloo));
         let (mut pos, mut adjusted) = live.unwrap_or((
             self.template_pos,
             matches!(
@@ -858,6 +877,7 @@ impl TemplatedPiece {
                     .region
                     .height(HeightmapKind::WorldSurfaceWg, entrance.x, entrance.z);
                 let placed_at = pos.offset(0, height - 90 - 1, 0);
+                *self.live.lock() = Some((placed_at, false));
                 self.place_template(ctx, random, &mut settings, placed_at);
                 if self.template.path() == "igloo/top" {
                     let trapdoor = placed_at.add(transform(

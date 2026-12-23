@@ -65,7 +65,8 @@ impl super::start::Piece for MsPiece {
             } => {
                 tag.insert("hr", *has_rails);
                 tag.insert("sc", *spider_corridor);
-                tag.insert("hps", *has_placed_spider);
+                let placed = self.spider_placed.load(std::sync::atomic::Ordering::Relaxed);
+                tag.insert("hps", *has_placed_spider || placed);
                 tag.insert("Num", *num_sections);
             }
             MsKind::Crossing {

@@ -18,7 +18,7 @@ use crate::biome::{BiomeRegistry, BiomeResolver};
 use crate::chunk::serialize::write_chunk;
 use crate::chunk::{BlockEnv, ProtoChunk};
 use crate::entity::SpawnSettings;
-use crate::job::pipeline::decorate_chunk;
+use crate::job::pipeline::{decorate_chunk, refresh_starts};
 use crate::registry::WorldgenRegistries;
 use crate::structure::registry::StructureRegistry;
 use crate::structure::template::TemplateManager;
@@ -328,6 +328,10 @@ impl Dimension {
             .into_iter()
             .map(Mutex::into_inner)
             .filter(|c| x.contains(&c.x) && z.contains(&c.z))
+            .map(|mut c| {
+                refresh_starts(self, &starts, &mut c);
+                c
+            })
             .collect()
     }
 

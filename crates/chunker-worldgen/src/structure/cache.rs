@@ -143,6 +143,15 @@ pub fn beardifier(
     )
 }
 
+pub(crate) fn starts_nbt(structures: &StructureGenerator, own: &[StructureStart]) -> chunker_nbt::Compound {
+    let mut starts = chunker_nbt::Compound::new();
+    for start in own {
+        let id = structures.registry.structures[start.structure].id.as_str();
+        starts.insert(id, start.to_nbt(structures.version, id));
+    }
+    starts
+}
+
 /// `SerializableChunkData.packStructureData`: the chunk's own starts and its references.
 pub fn structures_nbt(
     structures: &StructureGenerator,
@@ -150,11 +159,6 @@ pub fn structures_nbt(
     references: &[Reference],
 ) -> chunker_nbt::Compound {
     let ids = &structures.registry.structures;
-    let mut starts = chunker_nbt::Compound::new();
-    for start in own {
-        let id = ids[start.structure].id.as_str();
-        starts.insert(id, start.to_nbt(structures.version, id));
-    }
     let mut refs: Vec<(&str, Vec<i64>)> = Vec::new();
     for r in references {
         let id = ids[r.structure].id.as_str();
@@ -174,7 +178,7 @@ pub fn structures_nbt(
         references_tag.insert(id, v);
     }
     let mut tag = chunker_nbt::Compound::new();
-    tag.insert("starts", starts);
+    tag.insert("starts", starts_nbt(structures, own));
     tag.insert("References", references_tag);
     tag
 }
