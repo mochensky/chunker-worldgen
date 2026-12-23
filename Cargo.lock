@@ -109,6 +109,7 @@ dependencies = [
  "chunker-data",
  "chunker-nbt",
  "flate2",
+ "libc",
  "lz4_flex",
  "md-5",
  "parking_lot",

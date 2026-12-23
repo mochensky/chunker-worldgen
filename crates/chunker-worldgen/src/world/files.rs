@@ -148,6 +148,33 @@ pub fn nbt_to_json(tag: &Tag) -> Value {
     }
 }
 
+/// Locks a file like Java's `FileChannel.tryLock`, until it is closed.
+///
+/// On Linux the standard library uses `flock`, which doesn't see the `fcntl` lock of a Java server. An
+/// open file description lock does, and unlike a plain `fcntl` lock it stays when the process closes
+/// another handle of the same file. Elsewhere both kinds of locks see each other.
+fn try_lock(file: &fs::File) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+
+        // SAFETY: `flock` is plain data, zero is valid for every field (`l_pid` has to be 0).
+        let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+        lock.l_type = libc::F_WRLCK as _;
+        lock.l_whence = libc::SEEK_SET as _;
+        // SAFETY: the descriptor is open and `lock` lives through the call.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_OFD_SETLK, &lock) } == 0 {
+            return true;
+        }
+        let error = std::io::Error::last_os_error().raw_os_error();
+        if matches!(error, Some(libc::EAGAIN | libc::EACCES)) {
+            return false;
+        }
+        // The file system doesn't know these locks.
+    }
+    file.try_lock().is_ok()
+}
+
 fn read_properties(path: &Path) -> Vec<(String, String)> {
     let Ok(text) = fs::read_to_string(path) else {
         return Vec::new();
@@ -262,22 +289,19 @@ impl WorldFiles {
             .truncate(false)
             .write(true)
             .open(&path)?;
-        match file.try_lock() {
-            Ok(()) => {
-                self.lock = Some(file);
-                Ok(())
-            }
-            Err(_) => bail!(
+        if !try_lock(&file) {
+            bail!(
                 "the world is in use ({} is locked). Stop the Minecraft server before pre-generating",
                 path.display()
-            ),
+            );
         }
+        self.lock = Some(file);
+        Ok(())
     }
 
     pub fn unlock(&mut self) {
-        if let Some(f) = self.lock.take() {
-            let _ = f.unlock();
-        }
+        // Closing the file releases the lock.
+        self.lock = None;
     }
 
     pub fn is_locked_by_us(&self) -> bool {
@@ -298,13 +322,7 @@ impl WorldFiles {
         else {
             return false;
         };
-        match file.try_lock() {
-            Ok(()) => {
-                let _ = file.unlock();
-                false
-            }
-            Err(_) => true,
-        }
+        !try_lock(&file)
     }
 
     /// `DimensionType.getStorageFolder`: `dimensions/<ns>/<path>/region`.
@@ -397,6 +415,49 @@ mod tests {
         );
         save(dir.join(WORLD_CLOCKS), clocks(0));
         dir
+    }
+
+    #[test]
+    fn lock_is_exclusive() {
+        let dir = world("lock");
+        save(dir.join(WORLD_GEN_SETTINGS), settings(7));
+        let mut first = WorldFiles::open(&dir).unwrap();
+        let mut second = WorldFiles::open(&dir).unwrap();
+        first.lock().unwrap();
+        assert!(second.lock().is_err());
+        assert!(second.is_in_use());
+        // Looking at the lock must not release it.
+        assert!(second.lock().is_err());
+        first.unlock();
+        assert!(!second.is_in_use());
+        second.lock().unwrap();
+        drop((first, second));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The lock of a Java server is an ordinary `fcntl` one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lock_sees_a_java_server() {
+        use std::os::fd::AsRawFd;
+
+        let dir = world("java-lock");
+        save(dir.join(WORLD_GEN_SETTINGS), settings(7));
+        let server = fs::File::create(dir.join("session.lock")).unwrap();
+        let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+        lock.l_type = libc::F_WRLCK as _;
+        lock.l_whence = libc::SEEK_SET as _;
+        assert_eq!(
+            unsafe { libc::fcntl(server.as_raw_fd(), libc::F_SETLK, &lock) },
+            0
+        );
+        let mut files = WorldFiles::open(&dir).unwrap();
+        assert!(files.is_in_use());
+        assert!(files.lock().is_err());
+        drop(server);
+        files.lock().unwrap();
+        drop(files);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
