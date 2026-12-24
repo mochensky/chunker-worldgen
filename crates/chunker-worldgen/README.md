@@ -45,11 +45,12 @@ A Rust library that generates [Minecraft: Java Edition](https://www.minecraft.ne
 ```toml
 [dependencies]
 chunker-worldgen = "0.3.2"
+chunker-data = "0.3.2"
 ```
 
 ### Chunks in memory
 
-This example also needs `chunker-data` in `[dependencies]`. The vanilla server JAR is downloaded from Mojang into `server-jars/` on the first run.
+Generate 16 finished chunks of the Overworld. On the first run the library downloads the server JAR from Mojang into `server-jars/`.
 
 ```rust
 fn main() -> Result<(), Box<dyn std::error::Error>> {

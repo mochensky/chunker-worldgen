@@ -1,7 +1,7 @@
 //! JSON helpers matching DataFixerUpper `JsonOps` number semantics.
 //!
 //! Gson keeps numbers as decimal strings (`LazilyParsedNumber`), so `Codec.FLOAT` is
-//! `Float.parseFloat(text)` — *not* `(float) Double.parseDouble(text)`. serde_json is built with
+//! `Float.parseFloat(text)` - *not* `(float) Double.parseDouble(text)`. serde_json is built with
 //! `arbitrary_precision`, which lets us parse the original text the same way.
 
 use anyhow::{Context, Result, anyhow, bail};

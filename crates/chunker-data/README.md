@@ -1,15 +1,21 @@
 # chunker-data
 
-Data packs, block registries and server JAR lookup for [chunker-worldgen](https://github.com/mochensky/chunker-worldgen).
+Vanilla data for [chunker-worldgen](https://github.com/mochensky/chunker-worldgen): data packs, tags, block tables and the server JAR of Minecraft: Java Edition 26.3, 26.4 and 26.4.1.
 
-Supports **Minecraft Java Edition 26.3, 26.4 and 26.4.1**.
+> [!NOTE]
+> This is an unofficial project. It is not affiliated with or endorsed by Mojang or Microsoft.
+
+## Documentation:
+ - ### [English](https://github.com/mochensky/chunker-worldgen/blob/main/README/en/README.md)
+ - ### [Русский](https://github.com/mochensky/chunker-worldgen/blob/main/README/ru/README.md)
 
 ## Features
 
 - **Identifiers** - `namespace:path` resource locations.
 - **Data packs** - layered lookup of JSON, NBT and tags, in the order of `level.dat`.
-- **Blocks** - every block, property and state of a Minecraft version, with properties worldgen needs (`BlockFlags`, map colours, rotations).
-- **Server jar** - `vanilla::locate` finds the jar in a server folder or a cache and downloads it from Mojang with a SHA-1 check.
+- **Blocks** - every block, property and state of a Minecraft version, with the properties world generation needs (`BlockFlags`, map colors, rotations).
+- **Entities** - default attributes of entities and enchantability of items (`EntityTables`).
+- **Server JAR** - `vanilla::locate` finds the JAR in a server folder or a cache or downloads it from Mojang with a SHA-1 check.
 
 ## Quick start
 
@@ -18,7 +24,7 @@ Supports **Minecraft Java Edition 26.3, 26.4 and 26.4.1**.
 chunker-data = "0.3.2"
 ```
 
-The block tables are embedded in the crate. Generation also needs the vanilla data pack from the server JAR.
+The block and entity tables are embedded in the crate, the vanilla data pack is read from the server JAR.
 
 ```rust
 use chunker_data::{McVersion, blocks::BlockRegistry};
@@ -30,8 +36,6 @@ fn main() {
 }
 ```
 
-See the [English](https://github.com/mochensky/chunker-worldgen/blob/main/README/en/README.md) or [Russian](https://github.com/mochensky/chunker-worldgen/blob/main/README/ru/README.md) guide for the full workspace.
-
 ## License
 
-[MIT](https://github.com/mochensky/chunker-worldgen/blob/main/crates/chunker-data/LICENSE-MIT) or [Apache-2.0](https://github.com/mochensky/chunker-worldgen/blob/main/crates/chunker-data/LICENSE-APACHE), at your option.
+MIT or Apache-2.0

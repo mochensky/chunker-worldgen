@@ -1,13 +1,13 @@
 //! `cargo xtask <command>`
 //!
-//! * `vanilla [--version 26.3] [--no-decompile] [--no-datagen]` — downloads the official server
+//! * `vanilla [--version 26.3] [--no-decompile] [--no-datagen]` - downloads the official server
 //!   jar, extracts the inner jar, libraries and the built-in data pack, runs the vanilla data
 //!   generator (reports) and decompiles the server with Vineflower into `vanilla/<version>/`.
 //!   Requires Java 25+ on PATH for datagen/decompile. Nothing in `vanilla/` is committed.
-//! * `blocks [--version 26.3]` — regenerates `crates/chunker-data/data/<version>/blocks.txt`
+//! * `blocks [--version 26.3]` - regenerates `crates/chunker-data/data/<version>/blocks.txt`
 //!   from `vanilla/<version>/generated/reports`.
-//! * `oracle [--version 26.3]` — compiles the Java oracle in `tools/oracle` against the server jar.
-//! * `extract [--version 26.3]` — runs the oracle to regenerate the other tables in
+//! * `oracle [--version 26.3]` - compiles the Java oracle in `tools/oracle` against the server jar.
+//! * `extract [--version 26.3]` - runs the oracle to regenerate the other tables in
 //!   `crates/chunker-data/data/<version>/` (block flags, colours, classes, transforms, shapes,
 //!   block entities, default entity attributes, item enchantability).
 
