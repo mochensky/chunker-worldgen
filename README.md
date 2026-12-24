@@ -46,8 +46,8 @@ Add the library from [crates.io](https://crates.io/crates/chunker-worldgen) to `
 
 ```toml
 [dependencies]
-chunker-worldgen = "0.3.2"
-chunker-data = "0.3.2"
+chunker-worldgen = "0.3.3"
+chunker-data = "0.3.3"
 ```
 
 Generate 16 finished chunks of the Overworld:

@@ -21,7 +21,7 @@ A reader and writer of Anvil region files (`.mca`, `.mcc`) of Minecraft: Java Ed
 
 ```toml
 [dependencies]
-chunker-anvil = "0.3.2"
+chunker-anvil = "0.3.3"
 ```
 
 Print the status of the first chunk of `region/r.0.0.mca`, where `region` is a folder with region files:
