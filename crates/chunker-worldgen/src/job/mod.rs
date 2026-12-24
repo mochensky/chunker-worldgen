@@ -354,7 +354,7 @@ impl Job {
             current_regions: self.current_regions.lock().clone(),
             chunks_per_second: rate,
             elapsed_seconds: self.active_elapsed(),
-            eta_seconds: (rate > 0.0).then(|| remaining as f64 / rate),
+            eta_seconds: (rate > 0.0).then_some(remaining as f64 / rate),
             error: self.error.lock().clone(),
         }
     }

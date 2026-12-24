@@ -83,10 +83,8 @@ dependencies = [
  "chunker-nbt",
  "parking_lot",
  "rustc-hash",
- "serde",
  "serde_json",
  "sha1",
- "thiserror",
  "tracing",
  "ureq",
  "zip",
@@ -118,7 +116,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "thiserror",
  "tracing",
 ]
 
