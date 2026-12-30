@@ -21,7 +21,7 @@ Vanilla data for [chunker-worldgen](https://github.com/mochensky/chunker-worldge
 
 ```toml
 [dependencies]
-chunker-data = "0.3.3"
+chunker-data = "0.4.0"
 ```
 
 The block and entity tables are embedded in the crate, the vanilla data pack is read from the server JAR.

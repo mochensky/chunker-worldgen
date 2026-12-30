@@ -44,8 +44,8 @@ A Rust library that generates [Minecraft: Java Edition](https://www.minecraft.ne
 
 ```toml
 [dependencies]
-chunker-worldgen = "0.3.3"
-chunker-data = "0.3.3"
+chunker-worldgen = "0.4.0"
+chunker-data = "0.4.0"
 ```
 
 ### Chunks in memory
