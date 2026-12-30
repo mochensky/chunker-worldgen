@@ -1,17 +1,19 @@
-//! Nether feature types: deltas, replace blobs, neighbour spread, stepped columns, huge fungi.
+//! Nether feature types: deltas, replace blobs, neighbour spread, stepped columns, huge fungi,
+//! basalt pillars.
 
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use chunker_data::blocks::{BlockId, BlockState};
 use serde_json::Value;
 
 use crate::block_set::StateSet;
-use crate::codec::field;
+use crate::codec::{field, i32_field, opt_f32, str_field};
 use crate::feature::Region;
+use crate::feature::placement;
 use crate::feature::predicate::BlockPredicate;
 use crate::feature::provider::StateProvider;
-use crate::feature::registry::Parser;
+use crate::feature::registry::{Parser, PlacedFeature};
 use crate::providers::{IntProvider, mth_next_int};
 use crate::random::RandomSource;
 use crate::structure::geom::{BlockPos, Direction};
@@ -584,6 +586,95 @@ fn weeping_vines(region: &mut Region, random: &mut dyn RandomSource, hat: BlockP
             region.set(pos, env.blocks.block(env.b.weeping_vines_plant).default_state, 2);
         }
         pos = pos.below();
+    }
+}
+
+/// `SingleBlockPillarFeature` (basalt pillars of the soul sand valley).
+pub struct SingleBlockPillar {
+    block: Arc<StateProvider>,
+    can_replace: BlockPredicate,
+    direction: Direction,
+    chance_to_continue: f32,
+    pub cap_feature: Option<Arc<PlacedFeature>>,
+}
+
+impl SingleBlockPillar {
+    pub fn parse(p: &Parser, json: &Value) -> Result<Self> {
+        let direction = Direction::parse(str_field(json, "direction")?)?;
+        if !matches!(direction, Direction::Down | Direction::Up) {
+            bail!("the direction of a pillar must be vertical");
+        }
+        Ok(Self {
+            block: p.provider(field(json, "block")?)?,
+            can_replace: match json.get("can_replace") {
+                Some(v) => BlockPredicate::parse(p, v)?,
+                None => BlockPredicate::True,
+            },
+            direction,
+            chance_to_continue: opt_f32(json, "chance_to_continue", 1.0)?,
+            cap_feature: json.get("cap_feature").map(|v| p.placed(v)).transpose()?,
+        })
+    }
+
+    pub fn place(&self, region: &mut Region, random: &mut dyn RandomSource, origin: BlockPos) -> bool {
+        let mut pos = origin;
+        // The random is drawn even at a chance of 1 and for the position that leaves the world.
+        while self.can_replace.test(region, pos)
+            && random.next_float() < self.chance_to_continue
+            && !region.is_outside_build_height(pos.y)
+        {
+            let state = self.block.get(region, random, pos);
+            region.set(pos, state, 2);
+            pos = pos.relative(self.direction, 1);
+        }
+        if let Some(cap) = &self.cap_feature {
+            placement::place(region, cap, None, random, pos.relative(self.direction, -1));
+        }
+        true
+    }
+}
+
+/// `ProjectedRandomPatchySquare` (the foot of a basalt pillar).
+pub struct ProjectedRandomPatchySquare {
+    block: Arc<StateProvider>,
+    project_through: BlockPredicate,
+    size: IntProvider,
+    max_projection_height: i32,
+}
+
+impl ProjectedRandomPatchySquare {
+    pub fn parse(p: &Parser, json: &Value) -> Result<Self> {
+        Ok(Self {
+            block: p.provider(field(json, "block")?)?,
+            project_through: BlockPredicate::parse(p, field(json, "project_through")?)?,
+            size: IntProvider::parse(field(json, "size")?)?,
+            max_projection_height: i32_field(json, "max_projection_height")?,
+        })
+    }
+
+    pub fn place(&self, region: &mut Region, random: &mut dyn RandomSource, origin: BlockPos) -> bool {
+        let size = self.size.sample(random);
+        let bound = size * size + 1;
+        for dx in -size..=size {
+            for dz in -size..=size {
+                if random.next_int_bounded(bound) >= bound - dx.abs() * dz.abs() {
+                    continue;
+                }
+                let mut pos = origin.offset(dx, 0, dz);
+                let mut drop = self.max_projection_height;
+                while self.project_through.test(region, pos.below()) {
+                    pos = pos.below();
+                    drop -= 1;
+                    if drop <= 0 {
+                        break;
+                    }
+                }
+                if let Some(state) = self.block.get_optional(region, random, pos) {
+                    region.set(pos, state, 2);
+                }
+            }
+        }
+        true
     }
 }
 

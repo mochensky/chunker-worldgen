@@ -41,9 +41,14 @@ struct Dim {
     source_json: serde_json::Value,
 }
 
+/// The dimension of `CHUNKER_DIM`, the Overworld by default.
 fn dim() -> Dim {
-    match std::env::var("CHUNKER_DIM").as_deref() {
-        Ok("nether") => Dim {
+    dim_named(std::env::var("CHUNKER_DIM").as_deref().unwrap_or("overworld"))
+}
+
+fn dim_named(name: &str) -> Dim {
+    match name {
+        "nether" => Dim {
             source: "nether",
             settings: "minecraft:nether",
             dimension: "minecraft:the_nether",
@@ -52,7 +57,7 @@ fn dim() -> Dim {
             skylight: false,
             source_json: json!({"type": "minecraft:multi_noise", "preset": "minecraft:nether"}),
         },
-        Ok("end") => Dim {
+        "end" => Dim {
             source: "the_end",
             settings: "minecraft:end",
             dimension: "minecraft:the_end",
@@ -95,10 +100,13 @@ struct Setup {
 }
 
 fn setup(version: McVersion) -> Option<Setup> {
+    setup_dim(version, dim())
+}
+
+fn setup_dim(version: McVersion, dim: Dim) -> Option<Setup> {
     let reg = vanilla_registries(version)?;
     let biomes = BiomeRegistry::load(&reg.packs).unwrap();
     let env = BlockEnv::load(&reg).unwrap();
-    let dim = dim();
     let settings = reg
         .noise_settings(&Identifier::parse(dim.settings).unwrap())
         .unwrap();
@@ -895,6 +903,62 @@ fn ice_caves_match_vanilla() {
     );
 }
 
+per_version! {
+    /// Features that are not ported place nothing and are left out of the comparisons above, so
+    /// nothing else would notice them.
+    fn all_features_are_ported(version) {
+        for name in ["overworld", "nether", "end"] {
+            let Some(s) = setup_dim(version, dim_named(name)) else { return };
+            let ported = ported(&s);
+            let missing: Vec<&str> = s
+                .features
+                .features
+                .steps
+                .iter()
+                .flat_map(|step| &step.features)
+                .map(|f| f.id.as_deref().unwrap())
+                .filter(|id| !ported.iter().any(|p| p == id))
+                .collect();
+            assert!(missing.is_empty(), "{name}: not ported: {missing:?}");
+        }
+    }
+
+    /// The basalt pillars of the soul sand valley: the feature tests above run in the Overworld by default.
+    fn basalt_pillars_match_vanilla(version) {
+        let Some(s) = setup_dim(version, dim_named("nether")) else { return };
+        let Some(mut oracle) = start_oracle(&s) else { return };
+        let valley = s.biomes.require(&Identifier::vanilla("soul_sand_valley")).unwrap();
+        let is_pillar = |id: &str| id == "minecraft:basalt_pillar";
+        // Chunks inside of the biome where a pillar stands.
+        let mut chunks: Vec<(i32, i32)> = Vec::new();
+        'search: for r in 1..200 {
+            for (x, z) in [(r * 5, r * 2), (-r * 4, r * 3), (r * 2, -r * 5), (-r * 3, -r * 4)] {
+                let biomes = s.terrain.resolve_biomes(x, z, s.dim.min_y, s.dim.height);
+                if biomes.biomes.iter().any(|b| *b != valley) {
+                    continue;
+                }
+                let pillar = |region: &mut Region| decorate_full(&s, region, Some(&is_pillar));
+                // The log has one entry per placed block.
+                if !run_region_logged(&s, x, z, &pillar).1.is_empty() {
+                    chunks.push((x, z));
+                    if chunks.len() == 8 {
+                        break 'search;
+                    }
+                }
+            }
+        }
+        assert_eq!(chunks.len(), 8, "too few basalt pillars: {chunks:?}");
+        let allowed = ported(&s).join(",");
+        let failures: Vec<String> = chunks
+            .into_iter()
+            .flat_map(|(cx, cz)| {
+                compare_region(&s, &mut oracle, cx, cz, &allowed, &|region| decorate_full(&s, region, None))
+            })
+            .collect();
+        assert!(failures.is_empty(), "{} chunks differ:\n{}", failures.len(), failures.join("\n"));
+    }
+}
+
 #[test]
 #[ignore]
 fn list_unported_features() {
@@ -911,7 +975,7 @@ fn list_unported_features() {
                     walk(&p.feature, out);
                 }
             }
-            Feature::SimpleRandomSelector(l) | Feature::Sequence(l) => {
+            Feature::SimpleRandomSelector(l) | Feature::Sequence(l) | Feature::Overlay(l) => {
                 l.iter().for_each(|p| walk(&p.feature, out))
             }
             Feature::RandomBooleanSelector(a, b) => {
@@ -919,6 +983,7 @@ fn list_unported_features() {
                 walk(&b.feature, out);
             }
             Feature::WeightedRandomSelector(l) => l.entries.iter().for_each(|(p, _)| walk(&p.feature, out)),
+            Feature::SingleBlockPillar(p) => p.cap_feature.iter().for_each(|c| walk(&c.feature, out)),
             Feature::Tree(t) if !t.decorators.iter().all(|d| d.is_implemented()) => {
                 out.insert("tree decorators".into());
             }
