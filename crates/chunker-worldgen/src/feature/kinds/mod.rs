@@ -96,6 +96,8 @@ pub enum Feature {
     RandomNeighborSpread(Box<RandomNeighborSpread>),
     SteppedColumnCluster(Box<SteppedColumnCluster>),
     HugeFungus(Box<HugeFungus>),
+    SingleBlockPillar(Box<SingleBlockPillar>),
+    ProjectedRandomPatchySquare(Box<ProjectedRandomPatchySquare>),
     /// Not ported yet: places nothing.
     Unimplemented(String),
 }
@@ -185,6 +187,10 @@ impl Feature {
                 Feature::SteppedColumnCluster(Box::new(SteppedColumnCluster::parse(p, json)?))
             }
             "huge_fungus" => Feature::HugeFungus(Box::new(HugeFungus::parse(p, json)?)),
+            "single_block_pillar" => Feature::SingleBlockPillar(Box::new(SingleBlockPillar::parse(p, json)?)),
+            "projected_random_patchy_square" => {
+                Feature::ProjectedRandomPatchySquare(Box::new(ProjectedRandomPatchySquare::parse(p, json)?))
+            }
             "bamboo" => Feature::Bamboo(bamboo_probability(json)?),
             "huge_brown_mushroom" => Feature::HugeMushroom(HugeMushroom::parse(p, json, false)?),
             "huge_red_mushroom" => Feature::HugeMushroom(HugeMushroom::parse(p, json, true)?),
@@ -288,6 +294,8 @@ impl Feature {
             Feature::RandomNeighborSpread(f) => f.place(region, random, origin),
             Feature::SteppedColumnCluster(f) => f.place(region, random, origin),
             Feature::HugeFungus(f) => f.place(region, random, origin),
+            Feature::SingleBlockPillar(f) => f.place(region, random, origin),
+            Feature::ProjectedRandomPatchySquare(f) => f.place(region, random, origin),
             Feature::Bamboo(p) => bamboo(region, random, origin, *p),
             Feature::HugeMushroom(f) => f.place(region, random, origin),
             Feature::Unimplemented(_) => false,
@@ -319,6 +327,10 @@ impl Feature {
             Feature::Tree(t) => t.decorators.iter().all(|d| d.is_implemented()),
             Feature::FallenTree(t) => t.is_implemented(),
             Feature::CoralClaw(f) | Feature::CoralTree(f) => f.feature.deep_implemented(),
+            Feature::SingleBlockPillar(f) => f
+                .cap_feature
+                .as_ref()
+                .is_none_or(|c| c.feature.deep_implemented()),
             _ => true,
         }
     }
